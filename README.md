@@ -21,6 +21,7 @@ Docs/
   Topology of Intention.txt   개인 노트. 제5장 렌즈가 최신 입장
   DECISIONS.md                ★ 확정 사항 + 원문 개정 대조표
   Slice01.md                  ★ 첫 조각 사양
+  BRIEFING.md                 외부 공유용 요약. 작업 문서 아님
   annotations/                인간 블라인드 주석 — 읽기 전용, 수정 금지
   baselines/                  타 시스템 출력. 이겨야 할 귀무가설
 src/                          annotation.py · measure_loudness.py
@@ -69,6 +70,8 @@ audio/  out/                  gitignore
 ## 하지 않는 것
 
 음악 추천 · 감정 분류 · 장르 인식 · 작곡가의 실제 의도 주장 · 청자 간 합의를 정답으로 쓰는 평가 · 한 설정으로 두 장르 동시 처리 · **산문 문서 추가**
+
+> 마지막 항목의 예외는 `Docs/BRIEFING.md` 하나다. **외부 공유 전용**이며 설계·결정을 담지 않는다 — 전부 다른 문서의 파생이고, 어긋나면 원본이 맞다. 설계 판단을 여기에 새로 쓰지 말 것. **내부 작업 문서는 늘리지 않는다.**
 
 ## 검증이 이 프로젝트의 척추다
 
