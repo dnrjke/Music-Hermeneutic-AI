@@ -180,11 +180,18 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     OUT.mkdir(exist_ok=True)
 
-    paths = [Path(p) for p in sys.argv[1:]] or sorted(
-        (ROOT / "audio" / "target").glob("*.wav")
-    )
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    scan_all = "--all" in sys.argv
+
+    if args:
+        paths = [Path(p) for p in args]
+    else:
+        dirs = ["target", "control", "ltm"] if scan_all else ["target"]
+        paths = sorted(
+            p for d in dirs for p in (ROOT / "audio" / d).glob("*.wav")
+        )
     if not paths:
-        print("wav 없음.")
+        print("wav 없음.  (audio/control/ 도 보려면 --all)")
         return
 
     anns = {}
