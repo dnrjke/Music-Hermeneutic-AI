@@ -1,0 +1,151 @@
+"""블라인드 주석(Docs/annotations/*.md) 파서.
+
+주석은 사전 등록된 인간 기준선이다. 이 모듈은 읽기만 한다 — 절대 쓰지 않는다.
+형식은 Docs/Slice01.md §1-a 참조.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def parse_timecode(s: str) -> float:
+    """'1:38' 또는 '98.5' → 초."""
+    s = s.strip()
+    if ":" in s:
+        parts = [float(p) for p in s.split(":")]
+        if len(parts) == 2:
+            return parts[0] * 60 + parts[1]
+        if len(parts) == 3:
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        raise ValueError(f"타임코드 형식 불명: {s!r}")
+    return float(s)
+
+
+def _parse_span(s: str) -> tuple[float, float]:
+    """'1:20–1:36' → (80.0, 96.0). en-dash / hyphen / '~' 모두 허용."""
+    parts = re.split(r"\s*[–—~-]\s*", s.strip())
+    if len(parts) != 2:
+        raise ValueError(f"구간 형식 불명: {s!r}")
+    return parse_timecode(parts[0]), parse_timecode(parts[1])
+
+
+@dataclass(frozen=True)
+class Event:
+    t: float
+    kind: str
+    note: str
+
+
+@dataclass(frozen=True)
+class Span:
+    start: float
+    end: float
+    note: str
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+@dataclass
+class Annotation:
+    track_id: str
+    duration: float
+    meta: dict[str, str] = field(default_factory=dict)
+    events: list[Event] = field(default_factory=list)
+    null_spans: list[Span] = field(default_factory=list)
+    unsure_spans: list[Span] = field(default_factory=list)
+
+    @property
+    def null_seconds(self) -> float:
+        return sum(s.duration for s in self.null_spans)
+
+    @property
+    def null_ratio(self) -> float:
+        """표시된 null / 전체. 미표시 구간은 null이 아니라 미분류다."""
+        return self.null_seconds / self.duration if self.duration else 0.0
+
+    @property
+    def coverage(self) -> float:
+        """명시적으로 판정된 시간의 비율 (null + 자신없음). V2 채점 범위."""
+        marked = self.null_seconds + sum(s.duration for s in self.unsure_spans)
+        return marked / self.duration if self.duration else 0.0
+
+
+_TABLE_ROW = re.compile(r"^\|(?!\s*-)(.+)\|\s*$")
+
+
+def _rows(block: str) -> list[list[str]]:
+    out = []
+    for line in block.splitlines():
+        m = _TABLE_ROW.match(line.strip())
+        if not m:
+            continue
+        cells = [c.strip() for c in m.group(1).split("|")]
+        if cells and cells[0] in ("시각", "구간"):  # 헤더
+            continue
+        out.append(cells)
+    return out
+
+
+def _section(text: str, heading: str) -> str:
+    """'## <heading>' 부터 다음 '## ' 또는 '---' 까지."""
+    m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.M)
+    if not m:
+        return ""
+    rest = text[m.end():]
+    stop = re.search(r"^(##\s|---\s*$)", rest, re.M)
+    return rest[: stop.start()] if stop else rest
+
+
+def load(path: str | Path) -> Annotation:
+    text = Path(path).read_text(encoding="utf-8")
+
+    fm = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, re.S)
+    if not fm:
+        raise ValueError(f"frontmatter 없음: {path}")
+    meta = {}
+    for line in fm.group(1).splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        meta[k.strip()] = v.split("#")[0].strip()
+
+    ann = Annotation(
+        track_id=meta.get("track_id", Path(path).stem),
+        duration=parse_timecode(meta["duration"]),
+        meta=meta,
+    )
+
+    for cells in _rows(_section(text, "사건")):
+        if len(cells) >= 3:
+            ann.events.append(
+                Event(parse_timecode(cells[0]), cells[1].replace(" ", ""), cells[2])
+            )
+
+    for cells in _rows(_section(text, "읽을 것 없는 구간")):
+        if len(cells) >= 2:
+            s, e = _parse_span(cells[0])
+            ann.null_spans.append(Span(s, e, cells[1]))
+
+    for cells in _rows(_section(text, "자신 없는 곳")):
+        if len(cells) >= 2:
+            s, e = _parse_span(cells[0])
+            ann.unsure_spans.append(Span(s, e, cells[1]))
+
+    return ann
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔이 cp932인 경우 대비
+
+    for p in sys.argv[1:] or sorted(Path("Docs/annotations").glob("*.md")):
+        a = load(p)
+        print(f"{a.track_id}  {a.duration:.0f}s")
+        print(f"  사건 {len(a.events)}건: {[f'{e.t:.0f}s/{e.kind}' for e in a.events]}")
+        print(f"  null {a.null_seconds:.0f}s = {a.null_ratio:.1%}   커버리지 {a.coverage:.1%}")
