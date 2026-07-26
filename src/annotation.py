@@ -87,6 +87,8 @@ def _rows(block: str) -> list[list[str]]:
         cells = [c.strip() for c in m.group(1).split("|")]
         if cells and cells[0] in ("시각", "구간"):  # 헤더
             continue
+        if not any(cells):     # 템플릿 자리표시 행 (`| | |`)
+            continue
         out.append(cells)
     return out
 
@@ -123,10 +125,13 @@ def load(path: str | Path) -> Annotation:
 
     # 빈/미완성 템플릿이 사전 등록 기준선으로 오인되는 것을 막는다.
     # 템플릿은 사건 0건·null 0%로 멀쩡히 파싱되기 때문에 조용히 통과하면 위험하다.
-    if not meta.get("annotated", "").strip().upper().removeprefix("TODO"):
+    # `annotated`가 완전한 날짜일 때만 통과시킨다 — `TODO`나 `2026-07-`처럼
+    # 쓰다 만 값이 지나가면 안 된다. 이 날짜가 사전 등록 주장의 전부다.
+    stamp = meta.get("annotated", "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", stamp):
         raise ValueError(
-            f"{Path(path).name}: 아직 작성 중이다 (annotated: "
-            f"{meta.get('annotated', '없음')}). 주석을 채우고 날짜를 적을 것"
+            f"{Path(path).name}: 아직 작성 중이다 (annotated: {stamp or '없음'}). "
+            "다 쓰고 YYYY-MM-DD로 적을 것"
         )
 
     ann = Annotation(
@@ -150,6 +155,13 @@ def load(path: str | Path) -> Annotation:
         if len(cells) >= 2:
             s, e = _parse_span(cells[0])
             ann.unsure_spans.append(Span(s, e, cells[1]))
+
+    # 날짜만 먼저 적고 내용을 안 쓴 경우. 세 표가 전부 비면 주석이 아니다.
+    if not (ann.events or ann.null_spans or ann.unsure_spans):
+        raise ValueError(
+            f"{Path(path).name}: 날짜({stamp})는 있는데 세 표가 전부 비어 있다. "
+            "쓰다 만 템플릿으로 본다"
+        )
 
     return ann
 

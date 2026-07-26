@@ -197,10 +197,12 @@ def plot(res: dict, ann, dest: Path) -> None:
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")   # 경고·차단 메시지도 한글이다
     OUT.mkdir(exist_ok=True)
 
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     scan_all = "--all" in sys.argv
+    force = "--force" in sys.argv
 
     if args:
         paths = [Path(p) for p in args]
@@ -228,6 +230,26 @@ def main() -> None:
             anns[a.meta.get("source_file", "")] = a
         except Exception as e:
             print(f"[경고] 주석 파싱 실패 {p.name}: {e}", file=sys.stderr)
+
+    # 사전 등록 보호. 주석이 없는 대상 트랙은 측정하지 않는다 — 라우드니스
+    # 곡선을 먼저 보면 "다 빠지고 ~만" 류의 사건이 그냥 읽히고, 그 뒤에 쓴
+    # 주석은 관찰이 아니라 확인이 된다. 문서 경고로는 두 번 샜으므로 여기서 막는다.
+    target_dir = (ROOT / "audio" / "target").resolve()
+    blocked = [
+        p for p in paths
+        if p.resolve().parent == target_dir and p.name not in anns
+    ]
+    if blocked and not force:
+        for p in blocked:
+            print(f"[차단] 주석 없는 대상 트랙: {p.name}", file=sys.stderr)
+        print(
+            "        주석을 완성하고 커밋한 뒤에 측정한다 (Docs/annotations/_TEMPLATE.md).\n"
+            "        대조군 목적이라 정말 필요하면 --force.",
+            file=sys.stderr,
+        )
+        paths = [p for p in paths if p not in blocked]
+        if not paths:
+            return
 
     results = []
     for p in paths:

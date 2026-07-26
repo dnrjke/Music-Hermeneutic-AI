@@ -73,11 +73,16 @@ def analyse(wav: Path, ann) -> dict:
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     OUT.mkdir(exist_ok=True)
 
     anns = {}
     for p in ann_mod.annotation_files(ROOT / "Docs" / "annotations"):
-        a = ann_mod.load(p)
+        try:
+            a = ann_mod.load(p)
+        except Exception as e:      # 작성 중인 주석 등. 나머지는 계속 본다
+            print(f"[경고] 주석 건너뜀 {p.name}: {e}", file=sys.stderr)
+            continue
         anns[a.meta.get("source_file", "")] = a
 
     results = []

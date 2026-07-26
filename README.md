@@ -10,7 +10,7 @@
 
 ## 현재 상태 (2026-07-26)
 
-라우드니스 측정까지 완료. 다음은 **D1 (hub 프레임 진단)**. 산문 문서를 추가하지 말 것 — 다음 산출물은 코드다.
+진단 준비 완료. 블라인드 주석 2곡 사전 등록, 대조군 확보·판정, 라우드니스·사건 응답 측정까지 끝났다. 다음은 **D1 (hub 프레임 진단)** — 막는 것 없다. 내부 산문 문서를 추가하지 말 것: 다음 산출물은 코드다.
 
 ```
 HANDOFF.md                    ★ 이어받는다면 여기부터
@@ -23,9 +23,11 @@ Docs/
   Slice01.md                  ★ 첫 조각 사양
   BRIEFING.md                 외부 공유용 요약. 작업 문서 아님
   annotations/                인간 블라인드 주석 — 읽기 전용, 수정 금지
+                              _TEMPLATE.md 를 복사해 새 주석을 만든다
   baselines/                  타 시스템 출력. 이겨야 할 귀무가설
+  Archive/handoff/            이전 HANDOFF 판본. 뒤집힌 판단의 역사
 src/                          annotation.py · measure_loudness.py
-                              event_energy_response.py
+                              event_energy_response.py · check_provenance.py
 audio/  out/                  gitignore
 ```
 
