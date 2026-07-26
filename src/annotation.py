@@ -114,6 +114,14 @@ def load(path: str | Path) -> Annotation:
         k, v = line.split(":", 1)
         meta[k.strip()] = v.split("#")[0].strip()
 
+    # 빈/미완성 템플릿이 사전 등록 기준선으로 오인되는 것을 막는다.
+    # 템플릿은 사건 0건·null 0%로 멀쩡히 파싱되기 때문에 조용히 통과하면 위험하다.
+    if not meta.get("annotated", "").strip().upper().removeprefix("TODO"):
+        raise ValueError(
+            f"{Path(path).name}: 아직 작성 중이다 (annotated: "
+            f"{meta.get('annotated', '없음')}). 주석을 채우고 날짜를 적을 것"
+        )
+
     ann = Annotation(
         track_id=meta.get("track_id", Path(path).stem),
         duration=parse_timecode(meta["duration"]),
@@ -143,9 +151,14 @@ if __name__ == "__main__":
     import sys
 
     sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔이 cp932인 경우 대비
+    sys.stderr.reconfigure(encoding="utf-8")
 
     for p in sys.argv[1:] or sorted(Path("Docs/annotations").glob("*.md")):
-        a = load(p)
+        try:
+            a = load(p)
+        except ValueError as e:      # 미완성 템플릿 등. 나머지는 계속 본다
+            print(f"[건너뜀] {e}")
+            continue
         print(f"{a.track_id}  {a.duration:.0f}s")
         print(f"  사건 {len(a.events)}건: {[f'{e.t:.0f}s/{e.kind}' for e in a.events]}")
         print(f"  null {a.null_seconds:.0f}s = {a.null_ratio:.1%}   커버리지 {a.coverage:.1%}")
