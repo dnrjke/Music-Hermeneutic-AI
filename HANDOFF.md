@@ -18,7 +18,8 @@ GPU            RTX 3080 10 GB / driver 560.94 / CUDA 12.6
 
 ```bash
 # 실행 (Windows, Git Bash 기준)
-./.venv/Scripts/python.exe src/measure_loudness.py
+./.venv/Scripts/python.exe src/check_provenance.py   # 소스 판별. 새 음원 넣으면 이것부터
+./.venv/Scripts/python.exe src/measure_loudness.py --all
 ./.venv/Scripts/python.exe src/event_energy_response.py
 ./.venv/Scripts/python.exe src/annotation.py        # 주석 파서 자체 점검
 ```
@@ -53,7 +54,9 @@ target 2곡 (`cry of viyella`, `Swift Swing` 둘 다 2024 ReMaster), control 5�
 `Docs/baselines/gpt_freetier_2026-07-26.txt` + README. V4 대조군이자 회귀 방지선.
 
 **코드 (동작 확인)**
-`src/annotation.py` (파서, 읽기 전용) · `src/measure_loudness.py` · `src/event_energy_response.py`
+`src/annotation.py` (파서, 읽기 전용) · `src/measure_loudness.py` · `src/event_energy_response.py` · `src/check_provenance.py`
+
+wav / flac / aiff / w64를 다 읽는다. **FLAC은 무손실 컨테이너지 무손실 소스가 아니다** — flac→wav 변환은 비트 단위로 동일하므로 어느 쪽으로 보관하든 무방하지만, mp3에서 만든 FLAC은 브릭월을 그대로 보존한다. 확장자를 믿지 말고 `check_provenance.py`를 돌린다.
 
 **측정 결과 (`out/loudness.json`, `out/event_energy_response.json`)**
 
@@ -169,7 +172,7 @@ causal SSM을 만들기 **전에**, 이 마스터에서 프레임 간 유사도 
 
 ## 6. 사용자에게 필요한 것
 
-- [ ] **무손실 오케스트라 녹음 1곡** ← **남은 것 중 유일하게 급한 것.** 음색이 크게 변하는 대조 축이 아직 없다(`Glassworks`는 솔로 피아노 축). **mp3에서 변환한 wav는 안 된다** — 상단이 브릭월로 잘려 있으면 대조군이 스스로 hub 인공물을 만든다. 판별법은 `control/README.md` §실측
+- [ ] **무손실 오케스트라 녹음 1곡** ← **남은 것 중 유일하게 급한 것.** 음색이 크게 변하는 대조 축이 아직 없다(`Glassworks`는 솔로 피아노 축). wav든 flac이든 상관없다. **넣고 `check_provenance.py`부터 돌릴 것** — `손실 의심`이 뜨면 라우드니스를 볼 필요도 없다
 - [ ] 대상 트랙 1곡 더 (현재 2곡). `Slice01.md` §0은 3~5곡을 요구
 - [ ] 그 트랙의 블라인드 주석 — **측정 전에.** 템플릿은 `laur_swift_swing.md`를 복사해 쓴다
 - [x] ~~`audio/control/`에 고LRA 트랙~~ — 5곡 들어옴, `Glassworks` 조건부 합격

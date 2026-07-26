@@ -21,7 +21,7 @@ import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).parent))
 import annotation as ann_mod          # noqa: E402
-from measure_loudness import short_term_loudness  # noqa: E402
+from measure_loudness import AUDIO_EXT, short_term_loudness  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
@@ -81,7 +81,10 @@ def main() -> None:
         anns[a.meta.get("source_file", "")] = a
 
     results = []
-    for wav in sorted((ROOT / "audio" / "target").glob("*.wav")):
+    for wav in sorted(
+        p for p in (ROOT / "audio" / "target").iterdir()
+        if p.suffix.lower() in AUDIO_EXT
+    ):
         ann = anns.get(wav.name)
         if ann is None:
             print(f"[건너뜀] 주석 없음: {wav.name}")

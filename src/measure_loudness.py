@@ -29,6 +29,12 @@ OUT = ROOT / "out"
 ST_WINDOW = 3.0      # s, EBU 단기 라우드니스
 ST_HOP = 0.1         # s
 
+# FLAC은 무손실이라 wav와 동등하다. 다만 '무손실 컨테이너'가 '무손실 소스'를
+# 뜻하지는 않는다 — mp3에서 만든 FLAC은 브릭월을 그대로 보존한다.
+# 소스 판별은 src/check_provenance.py가 한다.
+AUDIO_EXT = {".wav", ".flac", ".aiff", ".aif", ".w64"}
+LOSSY_EXT = {".mp3", ".ogg", ".opus", ".m4a", ".aac"}
+
 # 특징 설정 판정 (Slice01 §2)
 # LRA 단독은 못 쓴다 — 전곡 통계라 인트로/아웃트로에 속는다. cry of viyella는
 # LRA 8.49 LU인데도 몸통 61.9%가 천장에 붙어 있었다. 천장 점유율로 판정한다.
@@ -188,11 +194,19 @@ def main() -> None:
     else:
         dirs = ["target", "control", "ltm"] if scan_all else ["target"]
         paths = sorted(
-            p for d in dirs for p in (ROOT / "audio" / d).glob("*.wav")
+            p for d in dirs for p in (ROOT / "audio" / d).iterdir()
+            if p.suffix.lower() in AUDIO_EXT
         )
     if not paths:
-        print("wav 없음.  (audio/control/ 도 보려면 --all)")
+        print("오디오 없음.  (audio/control/ 도 보려면 --all)")
         return
+
+    # libsndfile은 mp3/ogg도 읽는다. 조용히 통과하면 손실 소스가 코퍼스에 섞인다.
+    lossy = [p for p in paths if p.suffix.lower() in LOSSY_EXT]
+    if lossy:
+        print("[경고] 손실 압축 파일이 있다 — 대조군으로 쓰지 말 것:", file=sys.stderr)
+        for p in lossy:
+            print(f"        {p.name}", file=sys.stderr)
 
     anns = {}
     for p in (ROOT / "Docs" / "annotations").glob("*.md"):
