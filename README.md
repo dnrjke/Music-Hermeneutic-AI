@@ -10,16 +10,25 @@
 
 ## 현재 상태 (2026-07-26)
 
-**코드 없음.** 저장소는 방금 초기화됐고 문서 4건만 있다. 다음 산출물은 **코드여야 한다** — 산문 문서를 추가하지 말 것.
+라우드니스 측정까지 완료. 다음은 **D1 (hub 프레임 진단)**. 산문 문서를 추가하지 말 것 — 다음 산출물은 코드다.
 
 ```
+HANDOFF.md                    ★ 이어받는다면 여기부터
+README.md                     이 문서
+requirements.txt              .venv 동결본 (Python 3.14 + CUDA 12.6)
 Docs/
   Music Hermeneutic AI.txt    철학 원문 (일부 개정됨 — 단독으로 읽지 말 것)
   Topology of Intention.txt   개인 노트. 제5장 렌즈가 최신 입장
   DECISIONS.md                ★ 확정 사항 + 원문 개정 대조표
   Slice01.md                  ★ 첫 조각 사양
-README.md                     이 문서
+  annotations/                인간 블라인드 주석 — 읽기 전용, 수정 금지
+  baselines/                  타 시스템 출력. 이겨야 할 귀무가설
+src/                          annotation.py · measure_loudness.py
+                              event_energy_response.py
+audio/  out/                  gitignore
 ```
+
+**작업을 이어받는다면 `HANDOFF.md`를 먼저 본다** — 환경, 현재 상태, 다음 작업(D1), 함정.
 
 ## 읽는 순서
 
