@@ -47,8 +47,11 @@ GPU            RTX 3080 10 GB / driver 560.94 / CUDA 12.6
 **오디오**
 target 2곡 (`cry of viyella`, `Swift Swing` 둘 다 2024 ReMaster), control 6곡 + Mozart 원본 CD 이미지(`control/_source/`, 글롭 밖). **D1에 실제로 쓰는 것은 §4 표에 있는 것뿐이다.**
 
-**주석 파서 가드**
-`annotated:`가 비었거나 `TODO`면 `annotation.load`가 거부한다. 빈 템플릿은 사건 0건·null 0%로 멀쩡히 파싱되므로 조용히 기준선 행세를 할 수 있었다.
+**주석 템플릿**
+`Docs/annotations/_TEMPLATE.md`. 복사해서 쓴다. 순서·듣는 법·함정 셋(사건과 null이 같은 초에서 시작하면 안 됨 / "경계이지만 관습적"은 스키마에 슬롯이 없으니 `한 줄`에 쓸 것 / 표 안에 `---` 금지)과 앞 두 트랙 기준선이 안에 있다.
+
+**주석 파서 가드 둘**
+`annotated:`가 비었거나 `TODO`면 `annotation.load`가 거부한다 — 빈 템플릿은 사건 0건·null 0%로 멀쩡히 파싱되므로 조용히 기준선 행세를 할 수 있었다. 그리고 `_`로 시작하는 파일은 로더가 아예 건너뛴다(`annotation.annotation_files`).
 
 **실패 표본 (보존)**
 `Docs/baselines/gpt_freetier_2026-07-26.txt` + README. V4 대조군이자 회귀 방지선.
@@ -188,7 +191,7 @@ hub 점수(k-occurrence)의 왜도는 **프레임 수 N과 함께 커진다.** �
 ## 6. 사용자에게 필요한 것
 
 - [ ] **대상 트랙 1곡 더** ← 남은 것 중 유일한 것. 현재 2곡, `Slice01.md` §0은 3~5곡을 요구
-- [ ] 그 트랙의 블라인드 주석 — **측정 전에.** 템플릿은 `laur_swift_swing.md`를 복사해 쓴다. 순서는 §7-8
+- [ ] 그 트랙의 블라인드 주석 — **측정 전에.** `cp Docs/annotations/_TEMPLATE.md Docs/annotations/<track_id>.md`. 순서·함정은 템플릿 안에 있다
 - [x] ~~`audio/control/`에 고LRA 트랙~~ — 6곡 들어옴
 - [x] ~~무손실 오케스트라 1곡~~ — Mozart KV550 (Brilliant / EAC 립). 악장 둘 추출, 대조군 확정
 - [x] ~~`laur_swift_swing.md` 작성~~ — 완료, 사전 등록 커밋 `6f1cb41`

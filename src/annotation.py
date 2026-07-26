@@ -101,6 +101,13 @@ def _section(text: str, heading: str) -> str:
     return rest[: stop.start()] if stop else rest
 
 
+def annotation_files(directory: str | Path) -> list[Path]:
+    """주석 파일 목록. `_`로 시작하는 것은 템플릿·보조 문서이므로 뺀다."""
+    return sorted(
+        p for p in Path(directory).glob("*.md") if not p.name.startswith("_")
+    )
+
+
 def load(path: str | Path) -> Annotation:
     text = Path(path).read_text(encoding="utf-8")
 
@@ -153,7 +160,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔이 cp932인 경우 대비
     sys.stderr.reconfigure(encoding="utf-8")
 
-    for p in sys.argv[1:] or sorted(Path("Docs/annotations").glob("*.md")):
+    for p in sys.argv[1:] or annotation_files("Docs/annotations"):
         try:
             a = load(p)
         except ValueError as e:      # 미완성 템플릿 등. 나머지는 계속 본다

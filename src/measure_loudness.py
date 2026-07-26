@@ -222,7 +222,7 @@ def main() -> None:
             print(f"        {p.name}", file=sys.stderr)
 
     anns = {}
-    for p in (ROOT / "Docs" / "annotations").glob("*.md"):
+    for p in ann_mod.annotation_files(ROOT / "Docs" / "annotations"):
         try:
             a = ann_mod.load(p)
             anns[a.meta.get("source_file", "")] = a

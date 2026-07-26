@@ -76,7 +76,7 @@ def main() -> None:
     OUT.mkdir(exist_ok=True)
 
     anns = {}
-    for p in (ROOT / "Docs" / "annotations").glob("*.md"):
+    for p in ann_mod.annotation_files(ROOT / "Docs" / "annotations"):
         a = ann_mod.load(p)
         anns[a.meta.get("source_file", "")] = a
 
