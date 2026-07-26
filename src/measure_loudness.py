@@ -43,11 +43,24 @@ OCCUPANCY_MAX = 0.50   # 이 이상이면 몸통에서 에너지 계열 사용 �
 
 
 def true_peak_db(x: np.ndarray, oversample: int = 4) -> float:
-    """4배 오버샘플 근사 트루 피크 (dBTP)."""
+    """4배 오버샘플 근사 트루 피크 (dBTP).
+
+    조각내어 처리한다. 통짜로 올리면 CD 한 장짜리 이미지(78분)에서 오버샘플
+    결과만 6 GB를 넘는다. 조각 경계에서 필터 과도가 생기므로 겹쳐서 자르고
+    겹친 부분은 버린다.
+    """
     from scipy.signal import resample_poly
 
-    up = resample_poly(x, oversample, 1, axis=0)
-    peak = float(np.max(np.abs(up)))
+    chunk, pad = 1 << 22, 1 << 13        # ~4.2M 샘플씩, 8k 샘플 겹침
+    peak = 0.0
+    for start in range(0, len(x), chunk):
+        lo = max(0, start - pad)
+        hi = min(len(x), start + chunk + pad)
+        up = resample_poly(x[lo:hi], oversample, 1)
+        # 겹쳐 읽은 앞뒤를 오버샘플 좌표로 환산해 잘라낸다
+        head = (start - lo) * oversample
+        tail = len(up) - (hi - (start + chunk)) * oversample
+        peak = max(peak, float(np.max(np.abs(up[head:tail]))))
     return 20 * np.log10(peak) if peak > 0 else -np.inf
 
 
