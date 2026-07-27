@@ -223,17 +223,13 @@ def main() -> None:
         for p in lossy:
             print(f"        {p.name}", file=sys.stderr)
 
-    anns = {}
-    for p in ann_mod.annotation_files(ROOT / "Docs" / "annotations"):
-        try:
-            a = ann_mod.load(p)
-            anns[a.meta.get("source_file", "")] = a
-        except Exception as e:
-            print(f"[경고] 주석 파싱 실패 {p.name}: {e}", file=sys.stderr)
+    # 사전 등록 보호. 주석이 **커밋되지 않은** 대상 트랙은 측정하지 않는다 —
+    # 라우드니스 곡선을 먼저 보면 "다 빠지고 ~만" 류의 사건이 그냥 읽히고, 그
+    # 뒤에 쓴 주석은 관찰이 아니라 확인이 된다. 문서 경고로는 두 번 샜다.
+    anns, why = ann_mod.registered(ROOT / "Docs" / "annotations")
+    for w in why:
+        print(f"[사전등록 미완] {w}", file=sys.stderr)
 
-    # 사전 등록 보호. 주석이 없는 대상 트랙은 측정하지 않는다 — 라우드니스
-    # 곡선을 먼저 보면 "다 빠지고 ~만" 류의 사건이 그냥 읽히고, 그 뒤에 쓴
-    # 주석은 관찰이 아니라 확인이 된다. 문서 경고로는 두 번 샜으므로 여기서 막는다.
     target_dir = (ROOT / "audio" / "target").resolve()
     blocked = [
         p for p in paths
@@ -241,9 +237,9 @@ def main() -> None:
     ]
     if blocked and not force:
         for p in blocked:
-            print(f"[차단] 주석 없는 대상 트랙: {p.name}", file=sys.stderr)
+            print(f"[차단] 사전 등록 안 된 대상 트랙: {p.name}", file=sys.stderr)
         print(
-            "        주석을 완성하고 커밋한 뒤에 측정한다 (Docs/annotations/_TEMPLATE.md).\n"
+            "        주석을 완성하고 **커밋한 뒤에** 측정한다 (Docs/annotations/_TEMPLATE.md).\n"
             "        대조군 목적이라 정말 필요하면 --force.",
             file=sys.stderr,
         )

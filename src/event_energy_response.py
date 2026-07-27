@@ -76,14 +76,11 @@ def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")
     OUT.mkdir(exist_ok=True)
 
-    anns = {}
-    for p in ann_mod.annotation_files(ROOT / "Docs" / "annotations"):
-        try:
-            a = ann_mod.load(p)
-        except Exception as e:      # 작성 중인 주석 등. 나머지는 계속 본다
-            print(f"[경고] 주석 건너뜀 {p.name}: {e}", file=sys.stderr)
-            continue
-        anns[a.meta.get("source_file", "")] = a
+    # 사전 등록 잠금(§8). 커밋된 주석만 받는다 — `load` 통과만으로는 "코드 실행
+    # 이전에 확정됐다"가 보증되지 않는다. 이 진입점이 그 구멍으로 한 번 샜다.
+    anns, why = ann_mod.registered(ROOT / "Docs" / "annotations")
+    for w in why:
+        print(f"[사전등록 미완] {w}", file=sys.stderr)
 
     results = []
     for wav in sorted(
@@ -92,7 +89,7 @@ def main() -> None:
     ):
         ann = anns.get(wav.name)
         if ann is None:
-            print(f"[건너뜀] 주석 없음: {wav.name}")
+            print(f"[차단] 사전 등록 안 된 대상 트랙: {wav.name}", file=sys.stderr)
             continue
 
         r = analyse(wav, ann)

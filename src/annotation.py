@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -108,6 +109,64 @@ def annotation_files(directory: str | Path) -> list[Path]:
     return sorted(
         p for p in Path(directory).glob("*.md") if not p.name.startswith("_")
     )
+
+
+def registered(directory: str | Path) -> tuple[dict[str, "Annotation"], list[str]]:
+    """사전 등록이 끝난 주석만. `source_file` → `Annotation`.
+
+    측정 진입점은 전부 이것을 쓴다. 두 조건을 **같이** 걸어야 잠금이 성립한다.
+      1. `load`를 통과한다        (완전한 날짜 + 내용 있는 표)
+      2. 커밋됐고 그 뒤 수정이 없다 (사전 등록의 증거는 커밋 해시다)
+
+    반환 두 번째 값은 제외 사유 목록이다. 조용히 빠지면 잠금이 아니라 버그가 된다.
+    """
+    ok: dict[str, Annotation] = {}
+    why: list[str] = []
+    for p in annotation_files(directory):
+        try:
+            a = load(p)
+        except ValueError as e:
+            why.append(f"작성 중 — {e}")
+            continue
+        if not is_committed(p):
+            why.append(
+                f"{p.name}: 다 썼는데 커밋이 안 됐다. 사전 등록의 증거는 커밋 "
+                "해시다 — 커밋한 뒤에 측정한다"
+            )
+            continue
+        ok[a.meta.get("source_file", "")] = a
+    return ok, why
+
+
+def is_committed(path: str | Path) -> bool:
+    """주석이 커밋됐고 그 뒤로 수정되지 않았는가.
+
+    **사전 등록의 증거는 커밋 해시다.** `load`가 통과시키는 조건(완전한 날짜 +
+    내용 있는 표)은 "다 썼다"까지만 보증하고 "코드 실행 이전에 확정됐다"는
+    보증하지 못한다. 파일은 언제든 다시 열 수 있기 때문이다.
+
+    실제로 이 가드가 없는 동안, 주석이 채워졌지만 커밋 전인 트랙이 진단에
+    한 번 들어갔다. 날짜와 표가 다 있으니 `load`는 막을 이유가 없었다.
+
+    git이 없는 환경에서는 판정하지 않는다 — 막지 않고 통과시킨다. 잠금은
+    거짓 양성으로 작업을 세우는 것보다 조용히 빠지는 편이 낫다.
+    """
+    p = Path(path).resolve()
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", str(p)],
+            cwd=p.parent, capture_output=True,
+        )
+        if tracked.returncode != 0:
+            return False        # 추적조차 안 된다 = 한 번도 커밋된 적 없다
+        # 추적 중인 파일은 git diff가 본다. 작업 트리 수정이 있으면 미확정이다
+        dirty = subprocess.run(
+            ["git", "diff", "--quiet", "HEAD", "--", str(p)],
+            cwd=p.parent, capture_output=True,
+        )
+        return dirty.returncode == 0
+    except (OSError, ValueError):
+        return True
 
 
 def load(path: str | Path) -> Annotation:
