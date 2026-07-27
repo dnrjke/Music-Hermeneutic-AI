@@ -92,6 +92,8 @@ HIST_BINS = 200
 #   月亮代表我的心·Alola : 점유율·유사도 둘 다 대상에 가까워 아무것도 못 가름
 DEFAULT_SET = [
     ("audio/target/09.Swift Swing (2024 ReMaster).wav", "대상", "최악의 경우 (점유율 91.8%)"),
+    ("audio/target/03.Grievous Lady.wav", "대상", "점유율 78.0%"),
+    ("audio/target/07.Viyella’s Nightmare.wav", "대상", "점유율 72.4%"),
     ("audio/target/01.cry of viyella (2024 ReMaster).wav", "대상", "점유율 61.9%"),
     ("audio/control/Mozart KV550 - I. Molto allegro.flac", "음성대조", "오케스트라"),
     ("audio/control/Mozart KV550 - III. Menuetto.flac", "음성대조", "다양성 1위"),
@@ -449,6 +451,7 @@ def plot(rows: list[dict], dest: Path, mode: str) -> None:
             break
     matplotlib.rcParams["axes.unicode_minus"] = False
 
+    seen: dict[str, int] = {}
     style = {
         "대상": dict(color="tab:red", lw=1.9, ls="-"),
         "음성대조": dict(color="tab:green", lw=1.9, ls="-"),
@@ -460,10 +463,9 @@ def plot(rows: list[dict], dest: Path, mode: str) -> None:
 
     for r in rows:
         st = dict(style.get(r["role"], dict(color="black", lw=1.2, ls="-")))
-        if r["role"] == "대상" and "cry" in r["name"]:
-            st["alpha"] = 0.62
-        if r["role"] == "음성대조" and "Menuetto" in r["name"]:
-            st["alpha"] = 0.62
+        # 같은 역할이 여럿이면 투명도로 가른다. 색은 역할을 뜻하게 둔다
+        i = seen[r["role"]] = seen.get(r["role"], -1) + 1
+        st["alpha"] = 1.0 - 0.18 * i
         lab = f"{r['name'][:34]}  [{r['role']}]"
 
         c, h = r["_hist"]
