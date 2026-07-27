@@ -43,8 +43,23 @@ surrogate 둘(위상 무작위화 / 블록 셔플)은 신호 쪽 대조다.
   거의 보존되므로 **유사도 분포는 거의 안 바뀌고 인과 hub 점수만 바뀐다.**
   둘이 갈리는 것 자체가 이 진단의 감도 점검이다.
 
+## ⚠ 배율 하나만으로 트랙 순위를 매기지 말 것
+
+`--tile` 실측(2026-07-28): 같은 트랙 안에서 **창 위치만 옮겨도 배율이 최대 1.31
+흔들린다.** 그중 0.44는 위상 surrogate — 정상 신호라 어느 창을 잘라도 통계가
+같아야 하는데도 그만큼 나온다 — 즉 **순수 추정 오차**다. 창 위치가 실제로
+만드는 몫은 많아야 0.87.
+
+트랙 간 차이가 그보다 작으면 읽을 수 없다. 실제로 120 s 단일 창의 트랙별
+순위(2.30~2.88x)가 전부 해상도 아래였다. **이 진단이 지금 뒷받침하는 진술은
+"실곡 전부가 위상 surrogate와 갈린다" 하나다.**
+
+`verdict()`가 타일 모드에서 트랙당 평균으로 접는 것도 그래서다. 창 하나짜리
+극단값을 그대로 넣으면 같은 데이터가 "소재 탓"으로 뒤집힌다.
+
 사용:
-  python src/hub_diagnosis.py                    # 기본 세트 전부
+  python src/hub_diagnosis.py                    # 기본 세트 전부 (120 s 창)
+  python src/hub_diagnosis.py --tile --window 60 --norm centered   # 창 위치 민감도
   python src/hub_diagnosis.py --k 50 --window 120
   python src/hub_diagnosis.py --no-surrogate     # 실곡만
 """
@@ -108,8 +123,8 @@ SURROGATE_FROM = [
 
 # ─────────────────────────────────────────────────────────── 신호
 
-def load_window(path: Path, window_s: float) -> np.ndarray:
-    """가운데에서 window_s 초를 모노로 잘라 온다.
+def load_window(path: Path, window_s: float, start_s: float | None = None) -> np.ndarray:
+    """window_s 초를 모노로 잘라 온다. `start_s`가 없으면 가운데.
 
     가운데를 쓰는 이유: Mozart(447 s)처럼 긴 트랙에서 앞을 자르면 인트로만 보게
     되고, 대상(123.6 s)에서는 어차피 거의 전곡이다. 오디오 파일 자체를 더 자르지
@@ -121,9 +136,25 @@ def load_window(path: Path, window_s: float) -> np.ndarray:
     n_win = int(round(window_s * SR))
     if info.frames < n_win:
         raise ValueError(f"{path.name}: {info.frames/SR:.1f} s < 창 {window_s} s")
-    start = (info.frames - n_win) // 2
+    start = ((info.frames - n_win) // 2 if start_s is None
+             else max(0, min(info.frames - n_win, int(round(start_s * SR)))))
     x, _ = sf.read(str(path), start=start, frames=n_win, always_2d=True, dtype="float32")
     return x.mean(axis=1)
+
+
+def tiles(path: Path, window_s: float) -> list[float]:
+    """창을 겹치지 않게 깔았을 때의 시작 시각들.
+
+    **창 위치 민감도를 재려고 있다.** 기본 실행은 트랙당 창 하나라 hub 배율에
+    오차 막대가 없다 — 두 트랙의 배율 차이가 실제 차이인지 창을 어디 잡았는지의
+    문제인지 구분할 수단이 없었다. 트랙 안에서 창을 옮겨 가며 재면 **트랙 내
+    변동폭**이 나오고, 그게 트랙 간 차이를 읽을 눈금이 된다.
+    """
+    dur = sf.info(str(path)).frames / SR
+    n = max(1, int(dur // window_s))
+    # 남는 꼬리를 양쪽에 고르게 나눠 준다 (인트로·아웃트로 한쪽만 보지 않도록)
+    pad = (dur - n * window_s) / 2
+    return [pad + i * window_s for i in range(n)]
 
 
 def phase_randomize(y: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -411,8 +442,65 @@ def print_table(rows: list[dict], mode: str, suffix: str = "") -> None:
     print("  top-k 범위 = 상위 k가 걸친 과거 시간(중앙값).  덩어리 = 그것이 몇 군데에서 왔나(중앙값).")
 
 
-def verdict(rows: list[dict]) -> str:
-    """§4 판정표. 대상이 뭉치는가 / 음성 대조가 뭉치는가."""
+def _group_tiles(rows: list[dict]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["name"].split(" [")[0], []).append(r)
+    return out
+
+
+def print_tile_summary(rows: list[dict], mode: str, window_s: float) -> None:
+    """트랙 안에서 창을 옮겼을 때 hub 배율이 얼마나 흔들리는가.
+
+    트랙 내 변동폭이 트랙 간 차이보다 크면, 기본 실행의 트랙 간 순위는 창을
+    어디 잡았는지의 문제지 트랙의 성질이 아니다. 그걸 판정하려고 낸 표다.
+    """
+    g = _group_tiles(rows)
+    sur = [r["hub_ratio_top1pct"] for r in rows if r["role"].startswith("surrogate/위상")]
+    print(f"\n{'═' * 100}")
+    print(f"  창 위치 민감도 — {mode} · 창 {window_s:.0f} s, 겹치지 않게 타일링")
+    print("═" * 100)
+    print(f"{'트랙':<38} {'역할':<14} {'창':>3} {'배율 평균':>10} {'최소~최대':>16} {'폭':>7}")
+    print("─" * 100)
+    for name, rs in g.items():
+        v = [r["hub_ratio_top1pct"] for r in rs]
+        print(f"{name[:37]:<38} {rs[0]['role']:<14} {len(v):>3} "
+              f"{np.mean(v):>9.2f}x {min(v):>7.2f}~{max(v):<7.2f} {max(v) - min(v):>6.2f}")
+    print("─" * 100)
+    if sur:
+        print(f"  위상 surrogate 기준 배율 {np.mean(sur):.2f}x")
+    def spread_of(role_pred) -> float:
+        w = [max(v) - min(v) for rs in g.values() if role_pred(rs[0]["role"])
+             and len(rs) > 1 for v in [[r["hub_ratio_top1pct"] for r in rs]]]
+        return max(w) if w else 0.0
+
+    real = spread_of(lambda r: not r.startswith("surrogate"))
+    noise = spread_of(lambda r: r.startswith("surrogate/위상"))
+    tg = [r["hub_ratio_top1pct"] for rs in g.values() if rs[0]["role"] == "대상" for r in rs]
+    ct = [r["hub_ratio_top1pct"] for rs in g.values() if rs[0]["role"] == "음성대조" for r in rs]
+
+    print(f"\n  실곡 트랙 내 최대 변동폭        {real:.2f}")
+    print(f"  위상 surrogate 변동폭 (= 추정 오차 바닥)  {noise:.2f}"
+          "   ← 정상 신호라 창을 옮겨도 통계가 같아야 한다")
+    if noise:
+        print(f"  → 창 위치가 실제로 만드는 몫은 많아야 {max(0.0, real - noise):.2f}. "
+              f"나머지 {min(real, noise):.2f}는 창이 짧아 생긴 잡음이다")
+    if tg and ct:
+        print(f"  대상 {min(tg):.2f}~{max(tg):.2f}x · 음성대조 {min(ct):.2f}~{max(ct):.2f}x "
+              f"— 두 범위가 {'겹친다' if min(tg) <= max(ct) and min(ct) <= max(tg) else '갈린다'}")
+
+
+def verdict(rows: list[dict], tiled: bool = False) -> str:
+    """§4 판정표. 대상이 뭉치는가 / 음성 대조가 뭉치는가.
+
+    타일 모드에서는 **트랙당 평균으로 접고 나서** 판정한다. 창 하나짜리 극단값을
+    그대로 쓰면 안 된다 — 창 위치 민감도 실측에서 트랙 내 변동폭이 1.31, 추정
+    오차 바닥만 해도 0.44였다. 판정 임계가 걸린 차이(1.25배 ≈ 0.6)보다 크다.
+    """
+    if tiled:
+        rows = [{"name": n, "role": rs[0]["role"],
+                 "hub_ratio_top1pct": float(np.mean([r["hub_ratio_top1pct"] for r in rs]))}
+                for n, rs in _group_tiles(rows).items()]
     tg = [r for r in rows if r["role"] == "대상"]
     ct = [r for r in rows if r["role"] == "음성대조"]
     sur = [_ratio(r) for r in rows if r["role"].startswith("surrogate/위상")]
@@ -517,6 +605,50 @@ def plot(rows: list[dict], dest: Path, mode: str) -> None:
     plt.close(fig)
 
 
+def plot_tiles(rows: list[dict], dest: Path, mode: str) -> None:
+    """트랙마다 창별 hub 배율을 점으로, 트랙 내 범위를 선으로.
+
+    11개 밀도 곡선을 겹쳐 그리는 기본 플롯은 타일 모드에서 못 읽는다. 여기서
+    보고 싶은 건 분포 모양이 아니라 **트랙 내 흔들림 대 트랙 간 차이**다.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+
+    for cand in ("Malgun Gothic", "Yu Gothic", "MS Gothic", "DejaVu Sans"):
+        if any(f.name == cand for f in font_manager.fontManager.ttflist):
+            matplotlib.rcParams["font.family"] = cand
+            break
+    matplotlib.rcParams["axes.unicode_minus"] = False
+
+    color = {"대상": "tab:red", "음성대조": "tab:green", "마스터링델타": "tab:orange",
+             "surrogate/위상": "tab:gray", "surrogate/블록": "tab:blue"}
+    g = _group_tiles(rows)
+    fig, ax = plt.subplots(figsize=(11, 0.46 * len(g) + 2.4))
+
+    for y, (name, rs) in enumerate(reversed(list(g.items()))):
+        v = [r["hub_ratio_top1pct"] for r in rs]
+        c = color.get(rs[0]["role"], "black")
+        ax.plot([min(v), max(v)], [y, y], color=c, lw=2.4, alpha=0.35,
+                solid_capstyle="round")
+        ax.plot(v, [y] * len(v), "o", color=c, ms=5.5, alpha=0.9)
+        ax.plot(np.mean(v), y, "|", color=c, ms=17, mew=2.2)
+
+    ax.set_yticks(range(len(g)))
+    ax.set_yticklabels([f"{n[:32]}  [{rs[0]['role']}]"
+                        for n, rs in reversed(list(g.items()))], fontsize=8.5)
+    ax.set_xlabel("hub 배율 (관측 상위1% / null 상위1%)")
+    ax.set_title(f"창 위치 민감도 — {mode}\n"
+                 "점 = 창 하나, 선 = 트랙 내 범위, 세로막대 = 평균.  "
+                 "트랙 내 범위가 트랙 간 간격보다 넓으면 순위는 창 위치의 산물이다",
+                 fontsize=10)
+    ax.grid(alpha=0.25, axis="x")
+    fig.tight_layout()
+    fig.savefig(dest, dpi=130)
+    plt.close(fig)
+
+
 # ─────────────────────────────────────────────────────────── 진입점
 
 def main() -> None:
@@ -533,6 +665,8 @@ def main() -> None:
     ap.add_argument("--stride", type=int, nargs="+", default=[STRIDE],
                     help="프레임 격자 솎기. n_fft=2048/hop=256은 87.5%% 겹침이라 "
                          "이웃 프레임이 거의 중복이다. 여러 값을 주면 전부 돈다")
+    ap.add_argument("--tile", action="store_true",
+                    help="트랙마다 창을 겹치지 않게 깔아 전부 잰다. 창 위치 민감도 = 오차 막대")
     ap.add_argument("--no-surrogate", action="store_true")
     ap.add_argument("--seed", type=int, default=20260728)
     ap.add_argument("--force", action="store_true",
@@ -573,12 +707,40 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     signals: list[tuple[str, str, str, np.ndarray]] = []
     for p, role, note in entries:
+        if args.tile:
+            starts = tiles(p, args.window)
+            print(f"▸ 적재 {p.name}  — 창 {len(starts)}개")
+            for i, s in enumerate(starts):
+                signals.append((f"{p.stem[:26]} [{i+1}/{len(starts)}]", role,
+                                f"{note} · 창 {s:.0f}–{s + args.window:.0f}s",
+                                load_window(p, args.window, s)))
+            continue
         print(f"▸ 적재 {p.name}")
         signals.append((p.stem, role, note, load_window(p, args.window)))
     for p in surrogate_from:
-        y = load_window(p, args.window)
         tag = p.stem[:22]
         print(f"▸ surrogate 생성 ← {p.name}")
+        if args.tile:
+            # **원곡 전체를 surrogate로 만든 뒤 같은 타일링으로 자른다.**
+            # 위상 무작위화 결과는 정상 신호라 어느 창을 잘라도 통계가 같다 —
+            # 그런데도 창마다 배율이 다르게 나오면 그 폭이 **순수 추정 오차**다.
+            # 실곡의 창 간 변동에서 이걸 빼야 "창 위치 효과"가 남는다.
+            full, _ = sf.read(str(p), always_2d=True, dtype="float32")
+            full = full.mean(axis=1)
+            starts = tiles(p, args.window)
+            n_win = int(round(args.window * SR))
+            for label, role, note, sig in (
+                (f"{tag} · 위상무작위화", "surrogate/위상",
+                 "파워 스펙트럼 보존, 시간 구조 파괴", phase_randomize(full, rng)),
+                (f"{tag} · 블록셔플 {BLOCK_S:g}s", "surrogate/블록",
+                 "국소 텍스처 보존, 장기 순서 파괴", block_shuffle(full, rng)),
+            ):
+                for i, s in enumerate(starts):
+                    a = int(round(s * SR))
+                    signals.append((f"{label} [{i+1}/{len(starts)}]", role, note,
+                                    sig[a: a + n_win]))
+            continue
+        y = load_window(p, args.window)
         signals.append((f"{tag} · 위상무작위화", "surrogate/위상",
                         "파워 스펙트럼 보존, 시간 구조 파괴", phase_randomize(y, rng)))
         signals.append((f"{tag} · 블록셔플 {BLOCK_S:g}s", "surrogate/블록",
@@ -594,13 +756,17 @@ def main() -> None:
                 print(f"  [{key}] {name}", flush=True)
                 rows.append(analyze(name, role, note, y, mode, args.k,
                                     args.min_lag, stride, args.seed))
-            print_table(rows, mode, f"  ·  stride {stride} "
-                        f"(프레임 간격 {HOP * stride / SR * 1000:.1f} ms)")
-            verdicts[key] = verdict(rows)
+            if args.tile:
+                print_tile_summary(rows, mode, args.window)
+            else:
+                print_table(rows, mode, f"  ·  stride {stride} "
+                            f"(프레임 간격 {HOP * stride / SR * 1000:.1f} ms)")
+            verdicts[key] = verdict(rows, tiled=args.tile)
             if mode == "centered":
                 print(f"\n  → §4 판정: {verdicts[key]}")
-            dest = OUT / f"hub_diagnosis_{mode}_s{stride}.png"
-            plot(rows, dest, key)
+            suffix = f"_tile{args.window:.0f}" if args.tile else ""
+            dest = OUT / f"hub_diagnosis_{mode}_s{stride}{suffix}.png"
+            (plot_tiles if args.tile else plot)(rows, dest, key)
             print(f"  플롯: {dest.relative_to(ROOT)}")
             report[key] = rows
 
@@ -614,6 +780,7 @@ def main() -> None:
             "near_surrogate": NEAR_SURROGATE, "above_control": ABOVE_CONTROL,
         },
         "verdict": verdicts,
+        "tiled": args.tile,
         "results": {m: [{k: v for k, v in r.items() if not k.startswith("_")}
                         for r in rows] for m, rows in report.items()},
     }
