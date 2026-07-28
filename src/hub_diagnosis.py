@@ -85,7 +85,8 @@ N_FFT = 2048           # 46 ms
 HOP = 256              # 5.8 ms. librosa 기본 512는 180 BPM 1/32음표에 경계선
 N_MELS = 128
 FMIN = 20.0
-FMAX = None            # 제한 없음. D1 세트가 전부 무손실이라 대가를 안 치른다
+FMAX = None            # 기본은 제한 없음. 세트에 살아있는 대역이 좁은 트랙이
+                       # 섞이면 --fmax로 맞춘다 (check_provenance가 값을 알려준다)
 TOP_DB = 80.0
 
 WINDOW_S = 120.0       # 모든 트랙 공통. 길이가 다르면 긴 쪽이 구조적으로 더 뭉쳐 보인다
@@ -110,10 +111,20 @@ DEFAULT_SET = [
     ("audio/target/03.Grievous Lady.wav", "대상", "점유율 78.0%"),
     ("audio/target/07.Viyella’s Nightmare.wav", "대상", "점유율 72.4%"),
     ("audio/target/01.cry of viyella (2024 ReMaster).wav", "대상", "점유율 61.9%"),
-    ("audio/control/Mozart KV550 - I. Molto allegro.flac", "음성대조", "오케스트라"),
-    ("audio/control/Mozart KV550 - III. Menuetto.flac", "음성대조", "다양성 1위"),
+    ("audio/control/Mozart KV550 - I. Molto allegro.flac", "음성대조", "오케스트라 7.5분"),
+    ("audio/control/Mozart KV550 - III. Menuetto.flac", "음성대조", "오케스트라 3.7분"),
+    ("audio/control/Bach WTC - Martins (LP side1).flac", "음성대조", "솔로 피아노 23분 (LP)"),
+    ("audio/control/Salve Regina - Wagner Chorale (LP side1).flac", "음성대조",
+     "무반주 합창 23분 (LP)"),
+    ("audio/control/01 String Quartet No 7 in F Major, Op 59-1 'Rasumovsky' - I Allegro.flac",
+     "음성대조", "현악4중주 I 10.6분"),
+    ("audio/control/03 String Quartet No 7 in F Major, Op 59-1 - III Adagio molto e mesto.flac",
+     "음성대조", "현악4중주 III 12.3분"),
     ("audio/control/2-11. Swift Swing.wav", "마스터링델타", "같은 연주의 원본 마스터"),
 ]
+# 현악 4중주는 4악장 중 둘만 쓴다. 같은 연주·같은 홀·같은 마이크라 네 악장이
+# 독립 대조가 아니다 — 넷을 다 넣으면 대조 범위가 한 녹음에 끌려간다.
+# 성격이 가장 먼 둘(Allegro / Adagio)을 고르고 나머지는 파일로만 둔다.
 # surrogate를 뽑을 원본. 대상 둘 다에서 뽑는다 — 하나면 그 트랙 특성인지 모른다
 SURROGATE_FROM = [
     "audio/target/09.Swift Swing (2024 ReMaster).wav",
@@ -202,13 +213,13 @@ def block_shuffle(y: np.ndarray, rng: np.random.Generator,
 
 # ─────────────────────────────────────────────────────────── 특징
 
-def logmel(y: np.ndarray) -> np.ndarray:
+def logmel(y: np.ndarray, fmax: float | None = FMAX) -> np.ndarray:
     """(n_frames, n_mels) dB. 바닥 기준으로 이동해 0 이상."""
     import librosa
 
     S = librosa.feature.melspectrogram(
         y=y, sr=SR, n_fft=N_FFT, hop_length=HOP, n_mels=N_MELS,
-        fmin=FMIN, fmax=FMAX, power=2.0, center=True,
+        fmin=FMIN, fmax=fmax, power=2.0, center=True,
     )
     # ref=np.max / top_db는 트랙 전역 상수다. 인과적이지 않지만 트랙 단위
     # 스케일링이라 프레임 간 상대 구조에는 영향이 없다 — 진단 목적에 한한다.
@@ -337,9 +348,10 @@ def concentration(c: np.ndarray) -> dict:
 
 
 def analyze(name: str, role: str, note: str, y: np.ndarray, mode: str,
-            k: int, min_lag_s: float, stride: int, seed: int) -> dict:
+            k: int, min_lag_s: float, stride: int, seed: int,
+            fmax: float | None = FMAX) -> dict:
     sim_lo = -1.0 if mode == "centered" else 0.0
-    D = logmel(y)[::stride]
+    D = logmel(y, fmax)[::stride]
     lag = max(1, int(round(min_lag_s * SR / (HOP * stride))))
     X, valid = normalize(D, mode)
     r = similarity_and_hubs(X, valid, k, lag, sim_lo, seed)
@@ -665,6 +677,9 @@ def main() -> None:
     ap.add_argument("--stride", type=int, nargs="+", default=[STRIDE],
                     help="프레임 격자 솎기. n_fft=2048/hop=256은 87.5%% 겹침이라 "
                          "이웃 프레임이 거의 중복이다. 여러 값을 주면 전부 돈다")
+    ap.add_argument("--fmax", type=float, default=FMAX,
+                    help="mel 상한(Hz). 트랙마다 살아있는 대역이 다르면 맞춘다 — "
+                         "죽은 밴드는 모든 프레임에 같은 성분으로 들어가 유사도를 올린다")
     ap.add_argument("--tile", action="store_true",
                     help="트랙마다 창을 겹치지 않게 깔아 전부 잰다. 창 위치 민감도 = 오차 막대")
     ap.add_argument("--no-surrogate", action="store_true")
@@ -755,7 +770,7 @@ def main() -> None:
             for name, role, note, y in signals:
                 print(f"  [{key}] {name}", flush=True)
                 rows.append(analyze(name, role, note, y, mode, args.k,
-                                    args.min_lag, stride, args.seed))
+                                    args.min_lag, stride, args.seed, args.fmax))
             if args.tile:
                 print_tile_summary(rows, mode, args.window)
             else:
@@ -773,7 +788,7 @@ def main() -> None:
     payload = {
         "params": {
             "window_s": args.window, "sr": SR, "n_fft": N_FFT, "hop": HOP,
-            "n_mels": N_MELS, "fmin": FMIN, "fmax": FMAX, "top_db": TOP_DB,
+            "n_mels": N_MELS, "fmin": FMIN, "fmax": args.fmax, "top_db": TOP_DB,
             "min_lag_s": args.min_lag, "k": args.k, "stride": args.stride,
             "eligible_mult": ELIG_MULT, "null_reps": NULL_REPS,
             "block_s": BLOCK_S, "seed": args.seed,

@@ -44,8 +44,20 @@ N_WINDOWS = 300        # 곡 전체에 고르게 뿌린다. 한 구간만 보면
 BAND_HZ = 1000.0       # 이 폭으로 묶어서 밴드별 시간 변동을 본다
 LIVE_STD_DB = 3.0      # 시간축 dB 표준편차가 이 미만이면 죽은 밴드
                        # 실측 분리: 살아 있으면 ≥ 4.8, 죽었으면 ≤ 2.7
-NYQ_FRAC_OK = 0.90     # 살아 있는 대역이 나이퀴스트의 이만큼이면 전대역
-BRICKWALL_SLOPE = -400.0   # dB/kHz. 죽은 지점의 기울기가 이보다 가파르면 코덱
+# 살아 있는 대역을 **절대값**으로 본다. 나이퀴스트 대비 비율이 아니다.
+#
+# 비율을 쓰면 고샘플링 아날로그 립이 전부 오탐된다. 96 kHz LP 립은 19 kHz까지
+# 살아 있는데 나이퀴스트가 48 kHz라 비율이 0.40이다 — 9 kHz에서 죽은 mp3(0.41)와
+# 같은 값이다. 소스의 실제 대역폭은 같지 않은데 비율은 구별하지 못한다.
+#
+# 절대값은 갈린다. 실측 분리: 살아 있으면 ≥ 19.0 kHz, 손실이면 ≤ 12.0 kHz.
+# 임계가 7 kHz 폭의 빈 구간 한가운데 있다.
+#
+# **한계**: 320 kbps mp3는 20 kHz에서 잘리므로 이 검사를 통과한다. 대신 그런
+# 파일이 만드는 죽은 밴드는 2 kHz뿐이라 D1 유사도에 미치는 영향도 작다.
+LIVE_BW_OK = 18000.0   # Hz
+SPIKE_MEDIAN_HZ = 300.0    # 기울기 재기 전 이 폭으로 중앙값 필터
+BRICKWALL_SLOPE = -60.0    # dB/kHz. 중앙값 필터 후 기준 (원해상도 기준 아님)
 
 
 def band_activity(path: Path) -> dict:
@@ -114,17 +126,24 @@ def analyse(path: Path) -> dict:
     frac = live_bw / nyquist
 
     # 죽기 직전 2 kHz에서 평균 스펙트럼이 얼마나 가파른가 (코덱 절벽 여부).
-    # 원해상도로 잰다 — 1 kHz 밴드로 뭉개면 -1956 dB/kHz가 -25쯤으로 보인다.
+    # 원해상도로 재되 **좁은 스파이크를 먼저 지운다.** LP 립에는 19.5·21 kHz에
+    # 턴테이블·전기 간섭음이 1~2빈 폭으로 서 있고, 그 하강 에지의 미분이
+    # -1633 dB/kHz로 나와 절벽으로 오탐된다. 코덱 절벽은 넓어서 중앙값 필터를
+    # 견디고 간섭음은 지워진다.
+    from scipy.ndimage import median_filter
+
     ff, fd = a["fine_freq"], a["fine_db"]
+    k = max(3, int(round(SPIKE_MEDIAN_HZ / (ff[1] - ff[0]))) | 1)
+    smooth = median_filter(fd, size=k, mode="nearest")
     near = (ff > live_bw - 2000) & (ff <= live_bw + 1000)
     slope = (
-        float(np.gradient(fd[near], ff[near] / 1000).min())
+        float(np.gradient(smooth[near], ff[near] / 1000).min())
         if near.sum() > 5 else 0.0
     )
 
     if path.suffix.lower() in LOSSY_EXT:
         verdict, detail = "손실", "컨테이너 자체가 손실 압축이다"
-    elif frac >= NYQ_FRAC_OK:
+    elif live_bw >= LIVE_BW_OK:
         verdict, detail = "무손실", f"{live_bw / 1000:.1f} kHz까지 살아 있다"
     elif slope <= BRICKWALL_SLOPE:
         verdict, detail = (
@@ -135,8 +154,8 @@ def analyse(path: Path) -> dict:
     else:
         verdict, detail = (
             "주의",
-            f"{live_bw / 1000:.1f} kHz 위가 거의 변하지 않는다. 완만히 잦아들므로 "
-            "코덱 절벽은 아니고 아날로그 소스나 업샘플로 보인다",
+            f"{live_bw / 1000:.1f} kHz에서 죽는데 절벽은 아니다({slope:.0f} dB/kHz). "
+            "전대역 소스로 보기엔 좁으니 다른 파일을 구하는 편이 낫다",
         )
 
     return {
@@ -179,17 +198,25 @@ def main() -> None:
         )
         print(f"        └ {r['detail']}")
 
-    bad = [r for r in results if r["verdict"] in ("손실", "손실 의심")]
+    bad = [r for r in results if r["verdict"] != "무손실"]
+    ok = [r for r in results if r["verdict"] == "무손실"]
+
+    # fmax 권고는 **쓸 파일들만 보고** 낸다. 제외할 파일까지 넣어 최솟값을 잡으면
+    # "전 트랙 fmax ≤ 9 kHz" 같은 소리가 나온다 — 버릴 파일에 세트 전체를 맞추는
+    # 꼴이다. 이 프로젝트는 손실 소스를 수용하지 않고 **뺀다**(HANDOFF §2).
     if bad:
-        # 죽은 밴드를 남겨 두면 유사도가 오염된다. 전 트랙을 가장 좁은 대역에
-        # 맞춰 잘라야 죽은 밴드가 사라지고 비교가 대칭이 된다.
-        fmax = min(r["live_bandwidth_hz"] for r in results)
-        print(f"\n손실 의심 {len(bad)}건. 대조군으로 쓰려면 조건이 붙는다.")
-        print(f"  D1에서 모든 트랙 mel fmax ≤ {fmax / 1000:.1f} kHz "
-              f"(가장 좁은 대역에 맞춘다)")
-        print("  본 파이프라인에서는 자르지 않는다 — D1 한정 설정이다.")
-    else:
-        print("\n전부 무손실 소스로 보인다. fmax 제한 불필요.")
+        print(f"\n쓰지 말 것 {len(bad)}건 — 죽은 밴드가 프레임 유사도를 인위적으로 올린다.")
+        for r in bad:
+            print(f"  {r['verdict']}  {r['live_bandwidth_hz'] / 1000:.1f} kHz  {r['file']}")
+        print("  대조군으로 넣지 않는다. 대역을 잘라 맞추지도 않는다 — 버리는 편이 싸다.")
+    if ok:
+        fmax = min(r["live_bandwidth_hz"] for r in ok)
+        print(f"\n쓸 수 있는 {len(ok)}건의 공통 대역: {fmax / 1000:.1f} kHz")
+        if fmax < 20000:
+            print(f"  D1에서 mel fmax를 {fmax / 1000:.1f} kHz로 맞추면 트랙마다 다른 "
+                  "죽은 밴드가 사라진다 (hub_diagnosis --fmax).")
+        else:
+            print("  전부 전대역이다. fmax 제한 불필요.")
 
 
 if __name__ == "__main__":
