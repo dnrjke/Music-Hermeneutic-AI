@@ -29,8 +29,10 @@ lameenc==1.8.4
 lazy-loader==0.5
 librosa==0.11.0
 llvmlite==0.48.0
+madmom==0.17.dev0  # git+https://github.com/CPJKU/madmom@27f032e — PyPI 릴리스는 Python 3.14에서 못 씀. 아래 주석
 MarkupSafe==3.0.3
 matplotlib==3.11.1
+mido==1.3.3
 mpmath==1.3.0
 msgpack==1.2.1
 narwhals==2.24.0
@@ -66,3 +68,24 @@ torchaudio==2.11.0+cu126
 tqdm==4.69.1
 typing_extensions==4.16.0
 urllib3==2.7.0
+
+# ── madmom 주석 (2026-07-30) ───────────────────────────────────────────
+# PyPI 릴리스 0.16.1은 이 스택에서 **못 쓴다**. 빌드는 되는데 임포트에서 죽는다:
+#   from collections import MutableSequence   → Python 3.10에서 제거됨
+# numpy를 내려도 안 고쳐진다. 그 뒤에 제거된 np.float 별칭이 22개 파일 115곳 남아
+# 있고 madmom/io/__init__.py:22는 모듈 최상위라 임포트 즉시 터진다.
+#
+# master(0.17.dev0)는 커밋 27f032e "CI and NumPy compatibility updates (#540)"
+# 가 이걸 정리했다. **numpy 상한이 없어서 2.4.6을 안 건드린다** — 신규 의존성은
+# mido 하나뿐이고 librosa/numba/torch와 실측 공존을 확인했다.
+#
+# 2018년 이후 릴리스가 없으므로 **버전이 아니라 커밋으로 고정한다**:
+#   pip install git+https://github.com/CPJKU/madmom@27f032e8947204902c675e5e341a3faf5dc86dae
+# 빌드에 C 툴체인 + Windows SDK가 필요하다(이 PC엔 SDK가 없어 NuGet으로 우회했다).
+# 빌드해 둔 wheel: `E:\game\Music Hermeneutic AI - madmom test\wheelhouse\`
+#   madmom-0.17.dev0-cp314-cp314-win_amd64.whl  (cp314/win_amd64 전용)
+#
+# ⚠ 상류가 Python 3.14를 보증하지 않는다. CI는 ubuntu 3.9~3.12만 돈다.
+# ⚠ 라이선스 이중 — 코드는 BSD, **모델 파일(.pkl)은 CC BY-NC-SA 4.0**.
+#    우리가 쓰는 DBNDownBeatTrackingProcessor는 수치 파라미터로만 구성되고
+#    .pkl을 하나도 로드하지 않는다. 다만 wheel에는 실려 오므로 **상업 배포 시 걸린다**.
