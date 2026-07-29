@@ -623,6 +623,29 @@ def main() -> None:
             "비인과 컴포넌트로 선언하고 쓴다. 이 격자를 소비하는 산출물은 "
             "이 필드를 전파해야 한다."
         ),
+        # [M-27] "비인과"라고만 적으면 선언에 정보가 없다. **의존 범위가 층마다
+        # 다르다** — 같은 산출물 안에서 셋으로 갈린다. 소비하는 코드는 자기가
+        # 실제로 쓴 층의 **최댓값**을 전파해야 한다.
+        "noncausal_span_s": {
+            "postproc_minimal": 0.07,   # ±70 ms 국소 최대 창
+            "activation_chunk": 30.0,   # chunk_size=1500 프레임 / 50 fps
+            "postproc_dbn": "whole_file",   # Viterbi 역추적 — 끝까지 보고 되돌아온다
+            # **설치 여부가 아니라 실제 사용 여부로 정한다.** madmom이 깔려 있어도
+            # 이번 실행이 DBN을 안 돌렸으면 이 산출물의 비인과 범위는 30 s다.
+            # 설치 기준으로 적으면 안 쓴 층까지 전파돼 [M-27]이 스스로 무의미해진다.
+            "effective_max": ("whole_file" if any(d for _, d in conds) else 30.0),
+        },
+        "dbn_model_limits": {
+            # DBN이 **원리상 낼 수 없는** 답. 이걸 모르고 DBN 결과를 정답으로 쓰면
+            # "모형이 못 내는 답"을 "대상에 없는 것"으로 만든다 → [D-19] 위반
+            "beats_per_bar": [3, 4],    # 2박 마디를 표현할 수 없다
+            "min_bpm": 55.0, "max_bpm": 215.0,
+        } if any(d for _, d in conds) else None,
+        "peak_threshold": {
+            "value": 0.5, "hardcoded_in": "beat_this Postprocessor.postp_minimal",
+            "note": "파라미터로 노출되지 않는다. --sweep으로 흔들어 본 결과 "
+                    "다운비트 위치는 0.2~0.8에서 불변(중앙 0.0 ms). [M-28]",
+        },
         "scoring_note": (
             "±0.5s/±3s 허용오차는 보고만 하고 판정에 쓰지 않는다. 다운비트가 "
             "조밀해 우연 적중률이 각각 ~73%/100%다. 판정은 위상 집중도(Rayleigh)."
