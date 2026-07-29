@@ -1,8 +1,12 @@
 """라우드니스 측정 — Slice01 §2의 조건부 특징 설정을 결정한다.
 
-integrated LUFS / LRA / peak을 재고, LRA 기준으로 특징 설정을 고른다.
-  LRA <  5 LU  → 헤비 리미팅. 에너지 계열 전면 배제
-  LRA >= 5 LU  → 다이내믹 생존. RMS/loudness novelty 복원
+integrated LUFS / LRA / peak을 재고, **천장 점유율** 기준으로 특징 설정을 고른다.
+  점유율 >= 50%  → `ceiling_bound`. 에너지 계열 전면 배제
+  점유율 <  50%  → `energy_ok`. RMS/loudness novelty 복원
+
+**LRA로 판정하던 자리였다. 폐기됐다** (`Docs/Canon/METHOD.md` [X-1], 현행 [M-01]·[M-02]).
+LRA 8.49가 인트로/아웃트로가 만든 값이었고 전곡 통계는 몸통을 못 본다 —
+LRA는 참고로만 찍는다.
 
 단기 라우드니스 곡선도 함께 낸다. 이건 시스템의 판독이 아니라 원시 진단이다 —
 주석 대조는 "에너지에 찍히는가"만 보는 것이지 사건 검출이 아니다.
