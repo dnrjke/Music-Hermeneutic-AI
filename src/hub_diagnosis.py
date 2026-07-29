@@ -120,6 +120,8 @@ DEFAULT_SET = [
      "음성대조", "현악4중주 I 10.6분"),
     ("audio/control/03 String Quartet No 7 in F Major, Op 59-1 - III Adagio molto e mesto.flac",
      "음성대조", "현악4중주 III 12.3분"),
+    ("audio/control/Percussion Ensemble - Antheil Chavez LoPresti (LP side1).flac",
+     "음성대조", "타악 앙상블 21분 (LP) — 아래쪽 앵커"),
     ("audio/control/2-11. Swift Swing.wav", "마스터링델타", "같은 연주의 원본 마스터"),
 ]
 # 현악 4중주는 4악장 중 둘만 쓴다. 같은 연주·같은 홀·같은 마이크라 네 악장이
@@ -551,6 +553,13 @@ def plot(rows: list[dict], dest: Path, mode: str) -> None:
             break
     matplotlib.rcParams["axes.unicode_minus"] = False
 
+    # 역할별 개수를 먼저 센다. 투명도를 고정 폭에 나눠 담기 위해서다 — 트랙마다
+    # 일정량씩 빼면 같은 역할이 6개를 넘는 순간 alpha가 음수가 되어 죽는다
+    # (음성대조 7건에서 실제로 그랬다: 1.0 - 0.18*6 = -0.08).
+    n_role: dict[str, int] = {}
+    for r in rows:
+        n_role[r["role"]] = n_role.get(r["role"], 0) + 1
+
     seen: dict[str, int] = {}
     style = {
         "대상": dict(color="tab:red", lw=1.9, ls="-"),
@@ -565,7 +574,8 @@ def plot(rows: list[dict], dest: Path, mode: str) -> None:
         st = dict(style.get(r["role"], dict(color="black", lw=1.2, ls="-")))
         # 같은 역할이 여럿이면 투명도로 가른다. 색은 역할을 뜻하게 둔다
         i = seen[r["role"]] = seen.get(r["role"], -1) + 1
-        st["alpha"] = 1.0 - 0.18 * i
+        n = n_role[r["role"]]
+        st["alpha"] = 1.0 - 0.55 * (i / (n - 1)) if n > 1 else 1.0
         lab = f"{r['name'][:34]}  [{r['role']}]"
 
         c, h = r["_hist"]
@@ -799,9 +809,15 @@ def main() -> None:
         "results": {m: [{k: v for k, v in r.items() if not k.startswith("_")}
                         for r in rows] for m, rows in report.items()},
     }
-    (OUT / "hub_diagnosis.json").write_text(
+    # 타일 실행은 **파일명을 따로 쓴다.** 기본 실행(120 s 단일 창)과 타일 실행은
+    # 다른 질문에 답하는 다른 산출물인데, 둘 다 hub_diagnosis.json에 쓰면 나중에
+    # 돌린 쪽이 앞의 것을 조용히 지운다 — 2026-07-29에 실제로 그렇게 날렸고
+    # 기본 실행을 다시 돌려야 했다. 플롯은 이미 이렇게 갈라져 있었다(_tile60).
+    name = (f"hub_diagnosis_tile{args.window:g}.json" if args.tile
+            else "hub_diagnosis.json")
+    (OUT / name).write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print("\n기록: out/hub_diagnosis.json")
+    print(f"\n기록: out/{name}")
 
 
 if __name__ == "__main__":
