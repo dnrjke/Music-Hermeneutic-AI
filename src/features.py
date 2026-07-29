@@ -1,0 +1,227 @@
+"""특징 벡터 — §4 예측기가 예측하는 대상. `Slice01.md` §2가 규격이다.
+
+## 하나의 벡터, 여러 렌즈
+
+**모든 렌즈가 같은 전체 특징 벡터를 예측한다**([R-06]). 렌즈가 바꾸는 것은
+과거 검색의 가중(`sim_L`)뿐이고 예측 대상이 아니다. 렌즈마다 예측 대상을
+바꾸면 `S(t)`가 렌즈 간 비교 불가가 되어 발산 지도가 사과와 오렌지를
+비교하게 된다.
+
+그래서 여기서는 **벡터 하나**를 만들고, 렌즈는 그 위의 **인덱스 집합**으로
+정의한다(`LENSES`).
+
+## 무엇을 넣고 무엇을 뺐나
+
+에너지 계열은 몸통에서 **금지**다([D-07]). 실측 근거가 있다 — 대상 4곡에서
+천장 점유율이 오를수록 사람이 들은 사건이 라우드니스에서 사라졌고(몸통 |Δ|
+중앙값 1.88 → 0.35 LU), 역순이 하나도 없었다. 그래서 RMS·loudness novelty·
+전대역 crest 단독은 안 쓴다.
+
+대신 `Slice01.md` §2가 고른 것들을 넣는다. 전부 **비율·형상**이지 절대
+레벨이 아니다 — 리미터가 지우지 못하는 축이다.
+
+## 정규화 규약 — 어기면 D1이 잡으려던 인공물을 스스로 만든다
+
+- **파일 단위 LUFS 정규화만 한다**(pyloudnorm). 트랙 내부는 리미팅이 이미
+  평탄화했다
+- **프레임 단위 정규화 금지**([D-17]). 남은 다이내믹스마저 지운다
+- D1의 프레임별 레벨 제거([M-07])와 혼동하지 말 것 — 저쪽은 *유사도 계산용*
+  이고 여기는 *특징 추출*이다. 목적이 반대다
+
+## ⚠ 사이드체인 펌핑
+
+고BPM 펌핑은 강한 주기적 진폭 변조라, 짧은 창의 어떤 에너지 특징도 이게
+지배하고 **허위 주기성**을 만든다(`Slice01.md` §2). 여기서 만드는 것은
+프레임 해상도 원시 특징이고, **비트 동기화는 상위 스케일 집계에서 한다**
+(§3 다중 레이트). 프레임 스케일 곡선을 그대로 주기성 분석에 넣지 말 것.
+
+사용:
+  python src/features.py                       # 대상 전곡, 형상만 점검
+  python src/features.py --track 03            # 하나만
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SR = 44100
+N_FFT = 2048          # 46 ms
+HOP = 256             # 5.8 ms. librosa 기본 512는 180 BPM 1/32음표(42 ms)에 경계선
+N_MELS = 128
+FMIN = 20.0
+TARGET_LUFS = -23.0   # 파일 단위. 값 자체는 임의이고 트랙 간 정렬만 하면 된다
+
+# 대역 정의 (Hz). `Slice01.md` §2가 지정한 것 + crest용 분할
+BAND_LOW = (30.0, 120.0)      # 킥. drop/break의 실제 기능 표지
+BAND_HIGH = (8000.0, 20000.0)  # hat / 노이즈 / riser
+CREST_BANDS = [(30.0, 120.0), (120.0, 500.0), (500.0, 2000.0),
+               (2000.0, 8000.0), (8000.0, 20000.0)]
+
+SUPERFLUX_LAG = 2      # 프레임. Böck & Widmer DAFx-13
+SUPERFLUX_MAX = 3      # 주파수축 max-filter 폭 (mel 빈)
+
+
+@dataclass
+class Features:
+    X: np.ndarray          # (n_frames, D) float32
+    names: list[str]
+    times: np.ndarray      # (n_frames,) 초
+    sr: int
+    hop: int
+
+    def lens(self, name: str) -> np.ndarray:
+        """렌즈 = 전체 벡터 위의 인덱스 집합. **부분공간이지 다른 대상이 아니다.**"""
+        idx = [i for i, n in enumerate(self.names) if n.split(":")[0] in LENSES[name]]
+        if not idx:
+            raise ValueError(f"렌즈 {name}에 해당하는 특징이 없다")
+        return np.asarray(idx, dtype=int)
+
+
+# 렌즈 = 특징 접두사의 집합. `Slice01.md` §4의 4종.
+LENSES: dict[str, set[str]] = {
+    "L_rhythm":   {"superflux", "flux"},
+    "L_timbre":   {"centroid", "flatness", "crest", "hpss"},
+    "L_spectral": {"lowratio", "highratio", "bandratio"},
+    "L_space":    {"width", "midside", "corr"},
+}
+
+
+# ─────────────────────────────────────────────────────────── 적재
+
+def load(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """스테레오 유지. **`L_space`가 스테레오를 요구하므로 모노로 접지 않는다.**
+
+    파일 단위 LUFS 정규화까지 여기서 한다.
+    """
+    import soundfile as sf
+    import pyloudnorm as pyln
+
+    x, sr = sf.read(str(path), always_2d=True, dtype="float32")
+    if sr != SR:
+        import soxr
+        x = soxr.resample(x, sr, SR, quality="HQ")
+    if x.shape[1] == 1:
+        x = np.repeat(x, 2, axis=1)
+
+    meter = pyln.Meter(SR)
+    loud = meter.integrated_loudness(x)
+    if np.isfinite(loud):
+        x = pyln.normalize.loudness(x, loud, TARGET_LUFS).astype(np.float32)
+    return x[:, 0], x[:, 1]
+
+
+# ─────────────────────────────────────────────────────────── 특징
+
+def _band_idx(freqs: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    return np.flatnonzero((freqs >= lo) & (freqs < hi))
+
+
+def extract(path: Path) -> Features:
+    import librosa
+
+    L, R = load(path)
+    mono = 0.5 * (L + R)
+
+    S_mono = np.abs(librosa.stft(mono, n_fft=N_FFT, hop_length=HOP))
+    freqs = librosa.fft_frequencies(sr=SR, n_fft=N_FFT)
+    n = S_mono.shape[1]
+    eps = 1e-10
+    total = S_mono.sum(axis=0) + eps
+
+    cols: list[np.ndarray] = []
+    names: list[str] = []
+
+    def add(name: str, v: np.ndarray) -> None:
+        v = np.nan_to_num(np.asarray(v, dtype=np.float32).reshape(-1))
+        assert len(v) == n, f"{name}: {len(v)} != {n}"
+        cols.append(v)
+        names.append(name)
+
+    # ── SuperFlux (L_rhythm). 주파수축 max-filter가 비브라토/포르타멘토를 흘린다.
+    #    리미팅에도 온셋 구조는 남는다 — 그래서 에너지 계열을 뺀 자리를 이게 맡는다.
+    mel = librosa.feature.melspectrogram(S=S_mono ** 2, sr=SR, n_mels=N_MELS, fmin=FMIN)
+    logmel = librosa.power_to_db(mel, ref=np.max, top_db=80.0)
+    sf_env = librosa.onset.onset_strength(
+        S=logmel, sr=SR, hop_length=HOP, lag=SUPERFLUX_LAG,
+        max_size=SUPERFLUX_MAX, detrend=True)
+    add("superflux", librosa.util.fix_length(sf_env, size=n))
+
+    # ── 대역 에너지 **비율** (L_spectral). 절대 레벨이 아니다 — 리미터가 못 지운다.
+    lo_i = _band_idx(freqs, *BAND_LOW)
+    hi_i = _band_idx(freqs, *BAND_HIGH)
+    add("lowratio", S_mono[lo_i].sum(axis=0) / total)
+    add("highratio", S_mono[hi_i].sum(axis=0) / total)
+    for lo, hi in CREST_BANDS:
+        idx = _band_idx(freqs, lo, hi)
+        b = S_mono[idx]
+        # `lowratio`/`highratio`와 **같은 대역이면 비율을 다시 내지 않는다.**
+        # CREST_BANDS의 양 끝이 BAND_LOW·BAND_HIGH와 일치하므로, 그냥 넣으면
+        # 동일한 열이 두 개가 되고 `sim_L`에서 그 두 대역만 이중 가중된다.
+        if (lo, hi) not in (BAND_LOW, BAND_HIGH):
+            add(f"bandratio:{int(lo)}", b.sum(axis=0) / total)
+        # ── 대역별 crest (L_timbre). build(압축 상승 노이즈) vs drop(트랜지언트 지배)
+        add(f"crest:{int(lo)}", b.max(axis=0) / (b.mean(axis=0) + eps))
+
+    # ── centroid / flatness (L_timbre). riser = centroid↑ + flatness↑
+    add("centroid", librosa.feature.spectral_centroid(S=S_mono, sr=SR)[0])
+    add("flatness", librosa.feature.spectral_flatness(S=S_mono)[0])
+
+    # ── HPSS 비율 (L_timbre). breakdown 검출
+    H, P = librosa.decompose.hpss(S_mono)
+    hsum, psum = H.sum(axis=0), P.sum(axis=0)
+    add("hpss:perc", psum / (hsum + psum + eps))
+
+    # ── 스테레오 (L_space). §4가 `L_space`를 넣은 이유가 원문 §16의 대표 질문
+    #    "왜 이 구간에서 공간이 갑자기 열린다고 느껴질까"라 이 셋이 없으면 답이 없다.
+    SL = np.abs(librosa.stft(L, n_fft=N_FFT, hop_length=HOP))
+    SR_ = np.abs(librosa.stft(R, n_fft=N_FFT, hop_length=HOP))
+    mid, side = 0.5 * (SL + SR_), 0.5 * np.abs(SL - SR_)
+    add("midside", side.sum(axis=0) / (mid.sum(axis=0) + eps))
+    add("width", side.max(axis=0) / (mid.max(axis=0) + eps))
+    lm, rm = SL - SL.mean(axis=0), SR_ - SR_.mean(axis=0)
+    add("corr", (lm * rm).sum(axis=0)
+        / (np.sqrt((lm ** 2).sum(axis=0) * (rm ** 2).sum(axis=0)) + eps))
+
+    X = np.stack(cols, axis=1).astype(np.float32)
+    times = librosa.frames_to_time(np.arange(n), sr=SR, hop_length=HOP)
+    return Features(X=X, names=names, times=times, sr=SR, hop=HOP)
+
+
+# ─────────────────────────────────────────────────────────── main
+
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+
+    ap = argparse.ArgumentParser(description="특징 추출 자체 점검")
+    ap.add_argument("--track", help="파일명 일부로 하나만")
+    args = ap.parse_args()
+
+    paths = sorted(p for p in (ROOT / "audio" / "target").iterdir()
+                   if p.suffix.lower() in {".wav", ".flac"})
+    if args.track:
+        paths = [p for p in paths if args.track in p.name]
+
+    for p in paths:
+        f = extract(p)
+        bad = ~np.isfinite(f.X)
+        print(f"\n▸ {p.name}")
+        print(f"  {f.X.shape[0]} 프레임 × {f.X.shape[1]} 특징 "
+              f"({f.times[-1]:.1f} s, hop {f.hop / SR * 1000:.1f} ms)")
+        print(f"  비유한값 {bad.sum()}개")
+        for i, nm in enumerate(f.names):
+            v = f.X[:, i]
+            print(f"    {nm:16} {v.min():10.4f} ~ {v.max():10.4f}   중앙 {np.median(v):9.4f}")
+        for ln in LENSES:
+            print(f"  렌즈 {ln:11} → 특징 {len(f.lens(ln)):2d}개")
+
+
+if __name__ == "__main__":
+    main()
