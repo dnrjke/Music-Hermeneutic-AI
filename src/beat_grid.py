@@ -97,6 +97,59 @@ def run_grid(path: Path, checkpoint: str, dbn: bool, device: str) -> dict:
             "downbeats": np.asarray(downbeats, dtype=float)}
 
 
+def sweep_threshold(path: Path, checkpoint: str, device: str,
+                    probs=(0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)) -> dict:
+    """피크 임계를 흔들어 본다. **`beat_this`가 이걸 파라미터로 안 내놓는다.**
+
+    `Postprocessor.postp_minimal`의 임계는 **하드코딩된 상수**다:
+
+        # keep maxima with over 0.5 probability (logit > 0)
+        pred_peaks = pred_peaks > 0
+
+    `Postprocessor.__init__(type, fps)`에 임계 인자가 없다. 즉 D3의 오차 막대
+    (체크포인트 3종 × 후처리 2종) 밑에 **한 번도 안 흔들어 본 고정 상수가 하나
+    깔려 있었다.** [D-11]·[D-18]이 요구하는 흔들기를 이 축에서만 빠뜨렸다.
+
+    의심할 이유가 실측에 있다 — minimal이 **합성 클릭트랙에서 비트 40개 중 12개를
+    흘렸고**(누락), 실곡 비트 간격 IQR이 87.5까지 튄다. 임계가 이 소재에
+    너무 높으면 정확히 그렇게 나온다.
+
+    여기서는 `postp_minimal`을 **그대로 미러링**하되 임계만 변수로 둔다 —
+    국소 최대(±70 ms) 마스크 → 임계 → `deduplicate_peaks(width=1)` →
+    다운비트를 최근접 비트로 이동 → 중복 제거. 순서와 상수를 바꾸지 않는다.
+    바꾸면 임계 효과와 구현 차이가 섞여 [D-19] 위반이 된다.
+    """
+    import torch
+    import torch.nn.functional as F
+    from beat_this.inference import Audio2Frames, load_audio
+    from beat_this.model.postprocessor import deduplicate_peaks
+
+    sig, sr = load_audio(str(path))
+    beat_lg, down_lg = Audio2Frames(checkpoint_path=checkpoint, device=device)(sig, sr)
+    fps = 50
+
+    def pick(logits: "torch.Tensor", thr: float) -> np.ndarray:
+        x = logits.unsqueeze(0)
+        x = x.masked_fill(x != F.max_pool1d(x, 7, 1, 3), -1000.0)  # ±70 ms 국소 최대
+        keep = (x.squeeze(0) > thr).nonzero().cpu().numpy()[:, 0]
+        return deduplicate_peaks(keep, width=1) / fps
+
+    out: dict[str, dict] = {}
+    for p in probs:
+        thr = float(np.log(p / (1 - p)))          # 확률 → 로짓. p=0.5면 0.0 (기본값)
+        beats, downs = pick(beat_lg, thr), pick(down_lg, thr)
+        if len(beats):                             # 다운비트를 최근접 비트로 (원본 동작)
+            downs = np.unique(np.array([beats[np.argmin(np.abs(beats - d))]
+                                        for d in downs]))
+        out[f"p={p}"] = {
+            "prob": p, "logit": thr, "is_default": abs(p - 0.5) < 1e-9,
+            "n_beats": int(len(beats)), "n_downbeats": int(len(downs)),
+            "bpm": tempo_bpm(beats), **bpm_stability(beats),
+            "_beats": beats.tolist(), "_downbeats": downs.tolist(),
+        }
+    return out
+
+
 def tempo_bpm(beats: np.ndarray) -> float:
     """비트 간격 중앙값에서. 평균을 쓰면 결측 비트 하나가 통째로 끈다."""
     if len(beats) < 2:
@@ -403,6 +456,8 @@ def main() -> None:
 
     ap = argparse.ArgumentParser(description="D3 다운비트 격자 (비인과 컴포넌트)")
     ap.add_argument("--quick", action="store_true", help="final0 / dbn=False 만")
+    ap.add_argument("--sweep", action="store_true",
+                    help="피크 임계 스윕만 돈다. beat_this가 0.5로 하드코딩한 상수")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--force", action="store_true",
                     help="사전 등록 잠금 우회. 쓰지 말 것")
@@ -449,6 +504,34 @@ def main() -> None:
     conds = ([(CHECKPOINTS[0], False)] if args.quick
              else [(c, False) for c in CHECKPOINTS]
              + ([(CHECKPOINTS[0], True)] if has_dbn else []))
+
+    if args.sweep:
+        print("\n피크 임계 스윕 — `beat_this`가 0.5(logit>0)로 **하드코딩**한 상수다.")
+        print("D3 오차 막대(체크포인트 3 × 후처리 2)가 이 축만 안 흔들었다. [D-11]\n")
+        sw_all: dict[str, dict] = {}
+        for p in paths:
+            sw = sweep_threshold(p, CHECKPOINTS[0], args.device)
+            base = np.asarray(sw["p=0.5"]["_downbeats"])
+            print(f"▸ {p.stem[:44]}")
+            print(f"   {'임계':>6} {'비트':>6} {'다운비트':>8} {'BPM':>7} {'IQR':>7}   "
+                  f"기본(0.5) 대비 다운비트 중앙|Δt|")
+            for k, v in sw.items():
+                d = grid_delta(base, np.asarray(v["_downbeats"]))
+                mark = "  ← 기본값" if v["is_default"] else ""
+                print(f"   {v['prob']:6.1f} {v['n_beats']:6d} {v['n_downbeats']:8d} "
+                      f"{v['bpm']:7.1f} {v.get('bpm_iqr', float('nan')):7.1f}   "
+                      f"{d['median_abs_dt_s']*1000:8.1f} ms{mark}")
+            sw_all[p.stem] = {k: {kk: vv for kk, vv in v.items()
+                                  if not kk.startswith('_')} for k, v in sw.items()}
+            print()
+        OUT.mkdir(exist_ok=True)
+        (OUT / "beat_grid_threshold_sweep.json").write_text(
+            json.dumps({"note": "beat_this postp_minimal의 임계는 하드코딩 상수 0.5"
+                                " (logit>0). 파라미터로 노출되지 않는다.",
+                        "checkpoint": CHECKPOINTS[0], "results": sw_all},
+                       ensure_ascii=False, indent=2), encoding="utf-8")
+        print("기록: out/beat_grid_threshold_sweep.json")
+        return
 
     rng = np.random.default_rng(20260729)
     rows: list[dict] = []
