@@ -95,13 +95,13 @@ LENSES: dict[str, set[str]] = {
 
 # ─────────────────────────────────────────────────────────── 적재
 
-def load(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """스테레오 유지. **`L_space`가 스테레오를 요구하므로 모노로 접지 않는다.**
+def read_raw(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """정규화 **이전**의 스테레오. 교란본을 만들 때는 여기서 받아 간다.
 
-    파일 단위 LUFS 정규화까지 여기서 한다.
+    `src/lens_validation.py`가 이걸 쓴다 — 교란을 건 다음에 LUFS 정규화를
+    걸어야 파이프라인 순서가 실제 실행과 같아진다.
     """
     import soundfile as sf
-    import pyloudnorm as pyln
 
     x, sr = sf.read(str(path), always_2d=True, dtype="float32")
     if sr != SR:
@@ -109,12 +109,27 @@ def load(path: Path) -> tuple[np.ndarray, np.ndarray]:
         x = soxr.resample(x, sr, SR, quality="HQ")
     if x.shape[1] == 1:
         x = np.repeat(x, 2, axis=1)
+    return x[:, 0], x[:, 1]
 
+
+def lufs_normalize(L: np.ndarray, R: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """파일 단위 LUFS 정규화. **프레임 단위는 절대 금물** ([D-17])."""
+    import pyloudnorm as pyln
+
+    x = np.stack([L, R], axis=1)
     meter = pyln.Meter(SR)
     loud = meter.integrated_loudness(x)
     if np.isfinite(loud):
         x = pyln.normalize.loudness(x, loud, TARGET_LUFS).astype(np.float32)
     return x[:, 0], x[:, 1]
+
+
+def load(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """스테레오 유지. **`L_space`가 스테레오를 요구하므로 모노로 접지 않는다.**
+
+    파일 단위 LUFS 정규화까지 여기서 한다.
+    """
+    return lufs_normalize(*read_raw(path))
 
 
 # ─────────────────────────────────────────────────────────── 특징
@@ -153,9 +168,18 @@ def hpss_perc_ratio(S: np.ndarray) -> np.ndarray:
 
 
 def extract(path: Path) -> Features:
+    return extract_from(*load(path))
+
+
+def extract_from(L: np.ndarray, R: np.ndarray) -> Features:
+    """이미 적재·정규화된 스테레오에서 특징 벡터.
+
+    **`mono = 0.5(L + R)`이라는 것이 `src/lens_validation.py`의 핵심 예측 하나를
+    만든다** — mid/side 조작은 모노 합을 정확히 보존하므로 `L_space`를 뺀 세
+    렌즈는 **정확히 0**을 내야 한다. 안 그러면 도구가 고장 난 것이다.
+    """
     import librosa
 
-    L, R = load(path)
     mono = 0.5 * (L + R)
 
     S_mono = np.abs(librosa.stft(mono, n_fft=N_FFT, hop_length=HOP))

@@ -19,6 +19,7 @@
 | **D2** Demucs 분리 품질 | **판정 둘로 갈림** | 분리는 통과. V1 교란은 스템이 아니라 **대역 도메인**으로 옮겼다([M-31]) |
 | **§4** 예측기 | **섰다** | 4곡 × 5스케일 × 렌즈 4종 + 참조. 곡선 4종 + `w_τ` 상위 k 저장 |
 | **§4-e** 안정화 | **끝** | 렌즈 자신감·상보성·기여도([M-37]). §4-d 진술 하나 취소([L-22]) |
+| **§4-f** 렌즈 인증 | **넷 중 둘** | `L_space`·`L_spectral` 인증 · `L_timbre` 미인증 · `L_rhythm` 판정 불가([D-23] [M-38]) |
 
 **다음은 (c) 층 — V1 교란과 A/B 클립.** 곡선과 `w_τ`가 다 있고 교란 방식은 [M-31]로 잠겨 있다. 내부 산문 문서를 추가하지 말 것: 다음 산출물은 코드다([D-02]).
 
@@ -44,7 +45,7 @@ src/                          annotation.py · measure_loudness.py
                               prep_control.py · tempo_lowband.py
                               features.py · multirate.py (§3)
                               predictor.py (§4) · predictor_score.py (§4 점검)
-                              lens_diagnosis.py (§4-e 안정화)
+                              lens_diagnosis.py (§4-e) · lens_validation.py (§4-f)
 audio/  out/                  gitignore
 ```
 
