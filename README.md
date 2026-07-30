@@ -18,6 +18,7 @@
 | **D3** 다운비트 격자 | **조건부** | 격자 위치는 3축에서 재현(중앙 ≤20 ms). **정확성은 검증 못 했고 주석으로 채점할 수단이 없다** |
 | **D2** Demucs 분리 품질 | **판정 둘로 갈림** | 분리는 통과. V1 교란은 스템이 아니라 **대역 도메인**으로 옮겼다([M-31]) |
 | **§4** 예측기 | **섰다** | 4곡 × 5스케일 × 렌즈 4종 + 참조. 곡선 4종 + `w_τ` 상위 k 저장 |
+| **§4-e** 안정화 | **끝** | 렌즈 자신감·상보성·기여도([M-37]). §4-d 진술 하나 취소([L-22]) |
 
 **다음은 (c) 층 — V1 교란과 A/B 클립.** 곡선과 `w_τ`가 다 있고 교란 방식은 [M-31]로 잠겨 있다. 내부 산문 문서를 추가하지 말 것: 다음 산출물은 코드다([D-02]).
 
@@ -43,6 +44,7 @@ src/                          annotation.py · measure_loudness.py
                               prep_control.py · tempo_lowband.py
                               features.py · multirate.py (§3)
                               predictor.py (§4) · predictor_score.py (§4 점검)
+                              lens_diagnosis.py (§4-e 안정화)
 audio/  out/                  gitignore
 ```
 

@@ -186,8 +186,17 @@ LOG2PI = float(np.log(2 * np.pi))
 # ─────────────────────────────────────────────────────────── 준비
 
 def lens_index(names: list[str], lens: str) -> np.ndarray:
+    """렌즈 이름 → 특징 인덱스 집합.
+
+    `L_all`은 전체(렌즈가 아니라 참조), `L_all-L_timbre`처럼 쓰면 **그 렌즈의
+    특징만 뺀 전체**다 — leave-one-group-out ablation용이고 `src/lens_diagnosis.py`가
+    쓴다. **여기서 만든 부분공간을 렌즈 집합에 넣지 않는다** ([D-13]).
+    """
     if lens == REFERENCE_LENS:
         return np.arange(len(names), dtype=int)
+    if lens.startswith(REFERENCE_LENS + "-"):
+        drop = set(lens_index(names, lens.split("-", 1)[1]).tolist())
+        return np.asarray([i for i in range(len(names)) if i not in drop], dtype=int)
     pref = feat_mod.LENSES[lens]
     return np.asarray([i for i, n in enumerate(names) if n.split(":")[0] in pref], dtype=int)
 
