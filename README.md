@@ -16,9 +16,10 @@
 |---|---|---|
 | **D1** hub 프레임 진단 | **통과** | 대상 4곡이 음성 대조 범위 안. 위상 surrogate와는 갈린다 |
 | **D3** 다운비트 격자 | **조건부** | 격자 위치는 3축에서 재현(중앙 ≤20 ms). **정확성은 검증 못 했고 주석으로 채점할 수단이 없다** |
-| **D2** Demucs 분리 품질 | 진행 중 | 귀로 확인. §4를 막지 않는다 |
+| **D2** Demucs 분리 품질 | **판정 둘로 갈림** | 분리는 통과. V1 교란은 스템이 아니라 **대역 도메인**으로 옮겼다([M-31]) |
+| **§4** 예측기 | **섰다** | 4곡 × 5스케일 × 렌즈 4종 + 참조. 곡선 4종 + `w_τ` 상위 k 저장 |
 
-**다음은 §4 causal kernel-mixture 예측기** — 막는 것 없다. 내부 산문 문서를 추가하지 말 것: 다음 산출물은 코드다([D-02]).
+**다음은 (c) 층 — V1 교란과 A/B 클립.** 곡선과 `w_τ`가 다 있고 교란 방식은 [M-31]로 잠겨 있다. 내부 산문 문서를 추가하지 말 것: 다음 산출물은 코드다([D-02]).
 
 ```
 HANDOFF.md                    ★ 이어받는다면 여기부터
@@ -39,7 +40,9 @@ Docs/
 src/                          annotation.py · measure_loudness.py
                               event_energy_response.py · check_provenance.py
                               hub_diagnosis.py (D1) · beat_grid.py (D3)
-                              prep_control.py
+                              prep_control.py · tempo_lowband.py
+                              features.py · multirate.py (§3)
+                              predictor.py (§4) · predictor_score.py (§4 점검)
 audio/  out/                  gitignore
 ```
 
@@ -72,7 +75,8 @@ audio/  out/                  gitignore
 | 3 | **진단 D2** Demucs 분리 품질 | 귀 | 나쁘면 교란 방식이 대역통과로 강등 |
 | 4 | **진단 D3** beat_this 다운비트 @150–200 BPM | 코드 | 옥타브 에러 많으면 격자 직접 추정 |
 | 5 | **Hazan (2010) 박사논문 4~6장** | 사람 | 이 슬라이스의 선행 완성품일 수 있음. 어디서 막혔는지 확인 |
-| 6 | 예측기 구현 (Slice01 §4) | 코드 | |
+| 6 | ~~예측기 구현 (Slice01 §4)~~ | 코드 | **완료.** `src/predictor.py`, HANDOFF §4-d |
+| 7 | (c) V1 교란 + A/B 클립 (Slice01 §6) | 코드 | HANDOFF §"§4-d 다음 착수 사양" |
 
 진단 3종은 **파이프라인 구축 전에** 돌린다. 셋 중 하나라도 실패하면 설계의 큰 부분이 무너지는데 확인 비용은 낮다.
 

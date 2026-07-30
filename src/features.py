@@ -123,6 +123,35 @@ def _band_idx(freqs: np.ndarray, lo: float, hi: float) -> np.ndarray:
     return np.flatnonzero((freqs >= lo) & (freqs < hi))
 
 
+HPSS_CHUNK = 4096      # 프레임. 시간축 블록 크기
+HPSS_HALO = 64         # 프레임. librosa 기본 하모닉 커널(31)의 반경보다 넉넉히 크다
+
+
+def hpss_perc_ratio(S: np.ndarray) -> np.ndarray:
+    """percussive / (harmonic + percussive). **시간축을 블록으로 잘라 계산한다.**
+
+    `librosa.decompose.hpss`를 292 s 트랙(1025 × 50366)에 그대로 걸면 내부
+    임시배열이 여덟 장 가까이 잡혀 16 GB 기계에서 터진다. 실제로 터졌다.
+
+    **값은 바뀌지 않는다.** 하모닉 필터만 시간축을 보고(기본 커널 31프레임,
+    반경 15), 퍼커시브 필터는 주파수축을 본다. 블록마다 `HPSS_HALO=64`프레임씩
+    덧대고 안쪽만 취하면 경계 프레임도 같은 이웃을 본다 — 잘라 붙인 티가 나는
+    자리가 없다. 등가성은 `--check-hpss`로 실제 트랙에서 확인한다.
+    """
+    import librosa
+
+    n = S.shape[1]
+    out = np.empty(n, dtype=np.float32)
+    for a in range(0, n, HPSS_CHUNK):
+        b = min(n, a + HPSS_CHUNK)
+        lo, hi = max(0, a - HPSS_HALO), min(n, b + HPSS_HALO)
+        H, P = librosa.decompose.hpss(S[:, lo:hi])
+        hsum, psum = H.sum(axis=0), P.sum(axis=0)
+        out[a:b] = (psum / (hsum + psum + 1e-10))[a - lo: a - lo + (b - a)]
+        del H, P
+    return out
+
+
 def extract(path: Path) -> Features:
     import librosa
 
@@ -152,6 +181,7 @@ def extract(path: Path) -> Features:
         S=logmel, sr=SR, hop_length=HOP, lag=SUPERFLUX_LAG,
         max_size=SUPERFLUX_MAX, detrend=True)
     add("superflux", librosa.util.fix_length(sf_env, size=n))
+    del mel, logmel, sf_env          # 긴 트랙에서 아래 HPSS와 겹치면 메모리가 모자란다
 
     # ── 대역 에너지 **비율** (L_spectral). 절대 레벨이 아니다 — 리미터가 못 지운다.
     lo_i = _band_idx(freqs, *BAND_LOW)
@@ -174,9 +204,8 @@ def extract(path: Path) -> Features:
     add("flatness", librosa.feature.spectral_flatness(S=S_mono)[0])
 
     # ── HPSS 비율 (L_timbre). breakdown 검출
-    H, P = librosa.decompose.hpss(S_mono)
-    hsum, psum = H.sum(axis=0), P.sum(axis=0)
-    add("hpss:perc", psum / (hsum + psum + eps))
+    add("hpss:perc", hpss_perc_ratio(S_mono))
+    del S_mono, total
 
     # ── 스테레오 (L_space). §4가 `L_space`를 넣은 이유가 원문 §16의 대표 질문
     #    "왜 이 구간에서 공간이 갑자기 열린다고 느껴질까"라 이 셋이 없으면 답이 없다.
@@ -202,12 +231,29 @@ def main() -> None:
 
     ap = argparse.ArgumentParser(description="특징 추출 자체 점검")
     ap.add_argument("--track", help="파일명 일부로 하나만")
+    ap.add_argument("--check-hpss", action="store_true",
+                    help="블록 HPSS가 통짜 HPSS와 같은 값을 내는지 실제 트랙에서 확인")
     args = ap.parse_args()
 
     paths = sorted(p for p in (ROOT / "audio" / "target").iterdir()
                    if p.suffix.lower() in {".wav", ".flac"})
     if args.track:
         paths = [p for p in paths if args.track in p.name]
+
+    if args.check_hpss:
+        import librosa
+        for p in paths:
+            L, R = load(p)
+            S = np.abs(librosa.stft(0.5 * (L + R), n_fft=N_FFT, hop_length=HOP))
+            if S.shape[1] > 30000:
+                print(f"▸ {p.name}: {S.shape[1]}프레임 — 통짜가 메모리에 안 들어간다. 건너뜀")
+                continue
+            H, P = librosa.decompose.hpss(S)
+            ref = (P.sum(axis=0) / (H.sum(axis=0) + P.sum(axis=0) + 1e-10)).astype(np.float32)
+            got = hpss_perc_ratio(S)
+            print(f"▸ {p.name}: 최대 |Δ| = {np.abs(ref - got).max():.3e}  "
+                  f"(블록 {HPSS_CHUNK} / 덧댐 {HPSS_HALO})")
+        return
 
     for p in paths:
         f = extract(p)
