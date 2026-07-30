@@ -118,9 +118,19 @@ FLOORS = ("gain", "noise")      # 바닥을 주는 조작
 TARGETS = {
     "L_rhythm": ["lowband_shift"],
     "L_timbre": ["compress"],
-    "L_spectral": ["bandstop_low", "bandstop_high"],
+    # `bandstop_mid`는 §4-h에서 추가됐다. **구멍 메우기 이상이다** —
+    # low·high만 때려 온 상태에서 mid를 때리는 것은 "알맹이가 정말 거기
+    # 있는가"에 대한 직접 검사다(예측 G). 다만 탐침을 늘리면 다른 렌즈의
+    # `best_other`가 바뀌어 §4-f·§4-g의 선택도가 전부 움직인다 — 렌즈가
+    # 나빠진 게 아니라 탐침이 늘어난 것이다.
+    "L_spectral": ["bandstop_low", "bandstop_mid", "bandstop_high"],
     "L_space": ["mono_fold", "widen"],
 }
+
+# 조작이 지우는 대역의 폭 — 겹침·반응이 mid에서 크게 나와도 **"앵커를
+# 나르니까"가 아니라 "에너지를 가장 많이 지우니까"일 수 있다**([D-24] 교란).
+# 그래서 ΔLUFS를 같이 낸다 ([M-32] — 통제를 출력이 아니라 라우드니스에 건다).
+BAND_OCTAVES = {"bandstop_low": 2.0, "bandstop_mid": 4.1, "bandstop_high": 3.3}
 
 
 # ─────────────────────────────────────────────────────────── 조작
@@ -183,6 +193,7 @@ def transforms(beat_s: float) -> dict:
     """조작 이름 → `(L, R) → (L, R)`. **불변량은 docstring 표에 적혀 있다.**"""
     rng = np.random.default_rng(20260731)
     h_lo = _fir_bandstop(30.0, 120.0)
+    h_mid = _fir_bandstop(120.0, 2000.0)
     h_hi = _fir_bandstop(8000.0, 20000.0)
 
     def mid_side(L, R, s_gain):
@@ -198,6 +209,7 @@ def transforms(beat_s: float) -> dict:
         "mono_fold": lambda L, R: mid_side(L, R, 0.0),
         "widen": lambda L, R: mid_side(L, R, 2.0),
         "bandstop_low": lambda L, R: (_apply(h_lo, L), _apply(h_lo, R)),
+        "bandstop_mid": lambda L, R: (_apply(h_mid, L), _apply(h_mid, R)),
         "bandstop_high": lambda L, R: (_apply(h_hi, L), _apply(h_hi, R)),
         "compress": lambda L, R: (_compress(L), _compress(R)),
         "lowband_shift": lambda L, R: (_lowband_shift(L, beat_s),
@@ -234,22 +246,54 @@ def response(F0, F1, names: list[str]) -> dict:
     return out
 
 
+def _measure_dlufs(path: Path, fn) -> float:
+    """조작이 지운 라우드니스. 특징 추출 없이 이것만 잰다."""
+    import pyloudnorm as pyln
+
+    L0, R0 = feat_mod.read_raw(path)
+    meter = pyln.Meter(SR)
+    lo0 = meter.integrated_loudness(np.stack([L0, R0], axis=1))
+    L, R = fn(L0, R0)
+    return float(meter.integrated_loudness(np.stack([L, R], axis=1)) - lo0)
+
+
 def features_for(path: Path, tname: str, fn, refresh: bool = False):
-    """조작본의 특징. 디스크 캐시 — 292 s 트랙이 추출에 2분 걸린다."""
+    """조작본의 특징 + **조작이 지운 라우드니스**(ΔLUFS).
+
+    ΔLUFS는 [D-24]가 요구한 교란 통제다 — 넓은 대역을 지우면 반응이 큰 것이
+    당연하므로, "앵커를 나르니까"와 "에너지를 많이 지우니까"를 가르려면
+    조작의 크기를 같이 실어야 한다([M-32]: 통제를 출력이 아니라 라우드니스에
+    건다). 정규화 **이전**에 재야 조작이 지운 양이 나온다.
+
+    디스크 캐시 — 292 s 트랙이 추출에 2분 걸린다.
+    """
+    import pyloudnorm as pyln
+
     stamp = int(Path(feat_mod.__file__).stat().st_mtime)
     dest = CACHE / f"{path.stem}__{tname}__{stamp}.npz"
     if not refresh and dest.exists():
         z = np.load(dest, allow_pickle=False)
-        return feat_mod.Features(X=z["X"], names=[str(v) for v in z["names"]],
-                                 times=z["times"], sr=int(z["sr"]), hop=int(z["hop"]))
-    L, R = feat_mod.read_raw(path)
-    L, R = fn(L, R)
+        F = feat_mod.Features(X=z["X"], names=[str(v) for v in z["names"]],
+                              times=z["times"], sr=int(z["sr"]), hop=int(z["hop"]))
+        if "dlufs" in z:
+            return F, float(z["dlufs"])
+        # ΔLUFS는 나중에 추가된 필드다. 특징을 다시 뽑지 않고 그것만 채운다 —
+        # 재추출은 40분이고 라우드니스 측정은 몇 초다
+        dl = _measure_dlufs(path, fn)
+        np.savez_compressed(dest, X=F.X, names=np.asarray(F.names), times=F.times,
+                            sr=F.sr, hop=F.hop, dlufs=dl)
+        return F, dl
+    L0, R0 = feat_mod.read_raw(path)
+    L, R = fn(L0, R0)
+    meter = pyln.Meter(SR)
+    lo0 = meter.integrated_loudness(np.stack([L0, R0], axis=1))
+    dlufs = float(meter.integrated_loudness(np.stack([L, R], axis=1)) - lo0)
     # 조작을 먼저 걸고 **그다음에** LUFS 정규화 — 실제 파이프라인 순서와 같다
     F = feat_mod.extract_from(*feat_mod.lufs_normalize(L, R))
     CACHE.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(dest, X=F.X, names=np.asarray(F.names), times=F.times,
-                        sr=F.sr, hop=F.hop)
-    return F
+                        sr=F.sr, hop=F.hop, dlufs=dlufs)
+    return F, dlufs
 
 
 # ─────────────────────────────────────────────────────────── main
@@ -277,7 +321,8 @@ def main() -> None:
 
     reg, _ = ann_mod.registered(ROOT / "Docs" / "annotations")
     order = ["identity", "gain", "noise", "mono_fold", "widen", "bandstop_low",
-             "bandstop_high", "compress", "lowband_shift", "phase_rand"]
+             "bandstop_mid", "bandstop_high", "compress", "lowband_shift",
+             "phase_rand"]
     if args.self_check:
         order = ["identity", "mono_fold", "widen"]
 
@@ -296,23 +341,26 @@ def main() -> None:
             continue
         beat_s = beat_seconds(p)
         tf = transforms(beat_s)
-        F0 = features_for(p, "identity", tf["identity"], args.refresh)
+        F0, _ = features_for(p, "identity", tf["identity"], args.refresh)
         rows: dict = {}
         for tname in order:
-            F1 = features_for(p, tname, tf[tname], args.refresh)
-            rows[tname] = response(F0, F1, F0.names)
+            F1, dl = features_for(p, tname, tf[tname], args.refresh)
+            rows[tname] = {**response(F0, F1, F0.names), "dlufs": dl,
+                           "octaves": BAND_OCTAVES.get(tname)}
         doc["track"][p.stem] = {"beat_s": beat_s, "response": rows}
 
         print(f"▸ {p.name}   (비트 {beat_s:.3f} s)")
         print(f"   {'조작':16}{'L_rhythm':>10}{'L_timbre':>10}{'L_spectral':>11}"
-              f"{'L_space':>9}   겨냥")
+              f"{'L_space':>9}{'ΔLUFS':>9}   겨냥")
         for tname in order:
             r = rows[tname]
             tgt = [ln for ln, ts in TARGETS.items() if tname in ts]
             tag = tgt[0].replace("L_", "") if tgt else (
                 "천장" if tname == CEILING else "바닥" if tname in FLOORS else "—")
+            oct_s = f" ({r['octaves']}옥타브)" if r.get("octaves") else ""
             print(f"   {tname:16}{r['L_rhythm']:10.4f}{r['L_timbre']:10.4f}"
-                  f"{r['L_spectral']:11.4f}{r['L_space']:9.4f}   {tag}")
+                  f"{r['L_spectral']:11.4f}{r['L_space']:9.4f}{r['dlufs']:9.2f}"
+                  f"   {tag}{oct_s}")
 
         # ── 자기 점검: mid/side 조작은 모노 합을 정확히 보존한다
         for tname in ("mono_fold", "widen"):

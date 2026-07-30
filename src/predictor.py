@@ -332,17 +332,20 @@ class Engine:
         del Tc, tgt_q
 
         medK, scK = med.repeat(self.k), sc.repeat(self.k)
+        # 전 차원 표준화 컨텍스트. **렌즈와 무관하게 전체를 들고 있는다** —
+        # `anchor`(§4-h)가 "그 렌즈의 검색 결과, 어느 차원이 가까웠나"를 묻기
+        # 때문이다. 검색에 안 쓰인 차원의 답도 알아야 한다
+        Cs = torch.clamp((self.Cr - medK) / scK, -Z_CLIP, Z_CLIP)   # (n, k·D)
 
         def d2_of(ln: str):
             idx = self.lidx[ln]
-            A = torch.clamp((self.Cr[:, idx] - medK[idx]) / scK[idx],
-                            -Z_CLIP, Z_CLIP)                 # (n, k|L|)
+            A = Cs[:, idx]                                   # (n, k|L|)
             d = (A[q].pow(2).sum(1)[:, None] + A.pow(2).sum(1)[None, :]
                  - 2 * A[q] @ A.T)
             del A
             return d.clamp_(min=0.0).div_(self.k * self.ldim[ln])
 
-        return q, allow, E2, d2_of, Bs, sc
+        return q, allow, E2, d2_of, Bs, sc, Cs
 
 
 # ─────────────────────────────────────────────────────────── 보정 ([M-21])
@@ -382,7 +385,7 @@ def calibrate(eng: Engine) -> dict:
     d2_ref = {ln: [] for ln in eng.lenses}
     e2_ref: list[float] = []
     for qnp in blocks:
-        _, allow, E2, d2_of, _, _ = eng.block(qnp, int(qnp[0]))
+        _, allow, E2, d2_of, _, _, _ = eng.block(qnp, int(qnp[0]))
         e2_ref.append(float(E2[allow].median()))
         del E2
         for ln in eng.lenses:
@@ -405,7 +408,7 @@ def calibrate(eng: Engine) -> dict:
     n_seen, jac = 0, 0.0
 
     for qnp in blocks:
-        q, allow, E2, d2_of, Bs, sc = eng.block(qnp, int(qnp[0]))
+        q, allow, E2, d2_of, Bs, sc, _ = eng.block(qnp, int(qnp[0]))
         neg = torch.finfo(E2.dtype).min / 4
         jac += float(torch.log(sc).sum()) * len(qnp)
         n_seen += len(qnp)
@@ -508,16 +511,25 @@ def run(eng: Engine, params: dict[str, dict], keep_topk: bool = True) -> dict:
     topk = {ln: {"idx": np.full((len(qall), kk), -1, dtype=np.int32),
                  "w": np.zeros((len(qall), kk), dtype=np.float32)}
             for ln in eng.lenses} if keep_topk else {}
+    # §4-h 차원별 증거 분해. (질의, D) 두 장 — 프레임 스케일에서 4 MB씩이다
+    ev = {ln: {"anchor": np.full((len(qall), D), np.nan, dtype=np.float32),
+               "predicted": np.full((len(qall), D), np.nan, dtype=np.float32)}
+          for ln in eng.lenses}
     prev = {ln: None for ln in eng.lenses}     # (마지막 질의 인덱스, 전체 w 행)
 
     qb = _qblock(n)
     pos = 0
     for a in range(0, len(qall), qb):
         qnp = qall[a: a + qb]
-        q, allow, E2, d2_of, Bs, sc = eng.block(qnp, int(qnp[0]))
+        q, allow, E2, d2_of, Bs, sc, Cs = eng.block(qnp, int(qnp[0]))
         neg = torch.finfo(E2.dtype).min / 4
         jac = float(torch.log(sc).sum())
         nel = allow.sum(1).double()
+        # §4-h 분해가 쓰는 것 — 블록마다 한 번만 만든다
+        Tc = torch.cat([Bs[1:], Bs[:1]])          # 열 τ = x̃_{τ+1}
+        Tc2, Cs2 = Tc.pow(2), Cs.pow(2)
+        tgt = Bs[q + 1]
+        Cq = Cs[q]
 
         for ln in eng.lenses:
             T, sg = params[ln]["T"], params[ln]["sigma"]
@@ -567,14 +579,69 @@ def run(eng: Engine, params: dict[str, dict], keep_topk: bool = True) -> dict:
             B, NM = _bayes(qnp, w, allow, prev, ln)
             r["B"][sl] = B
             r["new_mass"][sl] = NM
-            del logw, w, S, Hw, mu, tw, ti, twn, lw_ok
+
+            # ── §4-h 차원별 증거. ρ는 **관측을 본 뒤의** 사후분포다
+            rho = torch.where(allow, logw - E2 / (2 * sg ** 2),
+                              torch.full_like(logw, neg))
+            rho = (rho - torch.logsumexp(rho, dim=1, keepdim=True)).exp()
+            a_, p_ = _evidence(tgt, Cq, allow, nel, w, rho, Tc, Tc2, Cs, Cs2,
+                               eng.k, D)
+            ev[ln]["anchor"][sl] = a_.float().cpu().numpy()
+            ev[ln]["predicted"][sl] = p_.float().cpu().numpy()
+
+            del logw, w, S, Hw, mu, tw, ti, twn, lw_ok, rho, a_, p_
         pos += len(qnp)
-        del allow, E2, Bs
+        del allow, E2, Bs, Cs, Tc, Tc2, Cs2, tgt, Cq
         if eng.dev.type == "cuda":
             torch.cuda.empty_cache()
 
     return {"queries": qall, "times": st.series.times[qall],
-            "n_elig": st.n_elig[qall], "curves": res, "topk": topk}
+            "n_elig": st.n_elig[qall], "curves": res, "topk": topk,
+            "evidence": ev}
+
+
+def _weighted_sq(a, P, Bm, Bm2):
+    """`Σ_τ p_τ (a_d − b_{τ,d})²`를 **가중 1·2차 적률로 접는다.**
+
+    ```
+    Σ_τ p_τ (a_d − b_{τ,d})²  =  a_d² − 2 a_d (Σ_τ p_τ b_{τ,d}) + (Σ_τ p_τ b_{τ,d}²)
+    ```
+
+    **이렇게 안 하면 `(질의블록, n, D)` 텐서가 필요하고, 프레임 스케일에서
+    그건 1.5 GB다.** 적률로 접으면 `(질의블록, D)` 두 장이면 된다 —
+    행렬곱 두 번으로 끝난다.
+    """
+    return (a.pow(2) - 2 * a * (P @ Bm) + (P @ Bm2)).clamp_(min=0.0)
+
+
+def _evidence(a_tgt, Cq, allow, nel, w, rho, Tc, Tc2, Cs, Cs2, k, D):
+    """§4-h — 차원별 **검색 앵커**와 **예측 설명력**. 둘 다 무차원, 상한 1.
+
+    ```
+    anchor[d]    = 1 − (Σ_τ w_τ · 컨텍스트거리²_d) / (후보 평균 컨텍스트거리²_d)
+    predicted[d] = 1 − (Σ_τ ρ_τ · 타깃오차²_d)     / (후보 평균 타깃오차²_d)
+    ```
+
+    **관측 문장은 여기까지다** ([D-24]) — `anchor`가 높다는 것은 "뽑힌 과거들이
+    그 차원에서 유난히 가깝다"이고, `predicted`가 낮다는 것은 "그 차원의 다음
+    값을 못 맞혔다"이다. 인간 청취의 골자/전개 개념과의 대응은 **해석 가설**로만
+    붙이고 이 함수는 그것에 관여하지 않는다.
+
+    `ρ_τ ∝ w_τ · N(x_{t+1}; x_{τ+1}, σ²I)`는 **관측을 본 뒤의** 성분 사후분포다.
+    `w_τ`(사전)와 다르다 — 앵커는 사전으로, 설명력은 사후로 재는 것이 요점이다.
+    """
+    import torch
+
+    # `nel`이 float64라 그냥 나누면 전체가 double로 승격돼 행렬곱이 깨진다
+    Pu = allow.to(Tc.dtype) / nel.to(Tc.dtype).clamp(min=1).unsqueeze(1)
+    mean_e2 = _weighted_sq(a_tgt, Pu, Tc, Tc2)
+    mean_c2 = _weighted_sq(Cq, Pu, Cs, Cs2).view(-1, k, D).mean(1)
+    del Pu
+    post_e2 = _weighted_sq(a_tgt, rho, Tc, Tc2)
+    w_c2 = _weighted_sq(Cq, w, Cs, Cs2).view(-1, k, D).mean(1)
+    eps = 1e-12
+    return (1.0 - w_c2 / mean_c2.clamp(min=eps),
+            1.0 - post_e2 / mean_e2.clamp(min=eps))
 
 
 def _kl_common(w_next, w_prev, common):
@@ -719,6 +786,10 @@ def save_npz(track: str, scale: str, lens: str, s: "mr.ScaleSeries",
     if r["topk"]:
         payload["topk_idx"] = r["topk"][lens]["idx"]
         payload["topk_w"] = r["topk"][lens]["w"].astype(np.float16)
+    if r.get("evidence"):
+        # §4-h. 차원별 검색 앵커 / 예측 설명력. **관측이지 해석이 아니다** ([D-24])
+        payload["dim_anchor"] = r["evidence"][lens]["anchor"]
+        payload["dim_predicted"] = r["evidence"][lens]["predicted"]
     np.savez_compressed(dest, **payload)
     return dest
 

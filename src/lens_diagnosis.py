@@ -192,6 +192,9 @@ def overlap(za, zb, m_units: int) -> dict:
         n = min(A.shape[1], B.shape[1])
         ov = np.asarray(A[:, :n].minimum(B[:, :n]).sum(axis=1)).ravel()
         out[tag] = _q(ov)
+    # `B` 곡선이 없는 호출자도 있다 (`src/anchor_test.py`는 상위 k만 넘긴다)
+    if "B" not in za or "B" not in zb:
+        return out
     ba, bb = za["B"], zb["B"]
     fin = np.isfinite(ba) & np.isfinite(bb)
     if fin.sum() > 10:

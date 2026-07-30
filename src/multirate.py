@@ -271,9 +271,17 @@ def build_track(path: Path, checkpoint: str = DEFAULT_CHECKPOINT,
                 dbn: bool = DEFAULT_DBN, device: str = "cuda",
                 scales: list[str] | None = None,
                 halve_bar: bool = False,
-                refresh_grid: bool = False) -> dict[str, ScaleSeries]:
-    """트랙 하나의 전 스케일. 반환은 `{scale: ScaleSeries}`."""
-    F = load_features(path)
+                refresh_grid: bool = False,
+                features: "feat_mod.Features | None" = None,
+                ) -> dict[str, ScaleSeries]:
+    """트랙 하나의 전 스케일. 반환은 `{scale: ScaleSeries}`.
+
+    `features`를 주면 파일에서 안 뽑고 그걸 쓴다. **교란본을 원본과 같은
+    격자 위에 올리려고 열어 둔 것이다**(`src/anchor_test.py`, §4-h 예측 G) —
+    격자는 원본 오디오에서 뽑은 것을 그대로 쓰므로 단위 경계가 어긋나지
+    않고, 그래야 `w_τ` 겹침이 같은 시간축에서 비교된다.
+    """
+    F = features if features is not None else load_features(path)
     g = load_grid(path, checkpoint, dbn, device, refresh_grid)
     beats, downs = g["beats"], g["downbeats"]
 
