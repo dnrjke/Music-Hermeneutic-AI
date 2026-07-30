@@ -67,6 +67,24 @@ CREST_BANDS = [(30.0, 120.0), (120.0, 500.0), (500.0, 2000.0),
 SUPERFLUX_LAG = 2      # 프레임. Böck & Widmer DAFx-13
 SUPERFLUX_MAX = 3      # 주파수축 max-filter 폭 (mel 빈)
 
+# 온셋 포락선을 대역별로도 낸다 — 전대역 하나로는 고역이 지배한다.
+#
+# **기전이 통계가 아니라 구조다.** `n_mels=128` / `fmin=20` / `fmax=22050`에서
+# 각 대역이 차지하는 mel 밴드 수가 이렇다:
+#
+#     30–120 Hz       3개    ← 킥
+#     120–2000 Hz    49개    ← 신디 레이어 (HANDOFF §4-c가 알맹이라 특정한 대역)
+#     2000–20000 Hz  71개    ← 하이햇·노이즈·riser
+#
+# 71 대 3이라 전대역 합산은 고역을 잰다. [M-38] 인증이 그걸 실측으로 잡았다 —
+# `bandstop_high` 반응이 `bandstop_low`의 100배 이상이었다(HANDOFF §4-f).
+# 하드코어에서 킥이 구조를 나르는데 리듬 렌즈가 그걸 못 보고 있었다.
+#
+# **경계는 `CREST_BANDS`의 기존 경계를 그대로 쓴다.** 새 경계를 만들면 그걸 왜
+# 그렇게 잡았는지가 새 자유 파라미터가 된다.
+ONSET_BANDS = [("low", 30.0, 120.0), ("mid", 120.0, 2000.0),
+               ("high", 2000.0, 20000.0)]
+
 
 @dataclass
 class Features:
@@ -86,7 +104,9 @@ class Features:
 
 # 렌즈 = 특징 접두사의 집합. `Slice01.md` §4의 4종.
 LENSES: dict[str, set[str]] = {
-    "L_rhythm":   {"superflux", "flux"},
+    # `"flux"`가 여기 있었는데 매칭되는 특징이 하나도 없었다 — 계산에는 영향이
+    # 없으면서 "여기 뭔가 더 있다"는 인상만 줬다. 뺐다 (HANDOFF §4-g).
+    "L_rhythm":   {"superflux"},
     "L_timbre":   {"centroid", "flatness", "crest", "hpss"},
     "L_spectral": {"lowratio", "highratio", "bandratio"},
     "L_space":    {"width", "midside", "corr"},
@@ -201,11 +221,24 @@ def extract_from(L: np.ndarray, R: np.ndarray) -> Features:
     #    리미팅에도 온셋 구조는 남는다 — 그래서 에너지 계열을 뺀 자리를 이게 맡는다.
     mel = librosa.feature.melspectrogram(S=S_mono ** 2, sr=SR, n_mels=N_MELS, fmin=FMIN)
     logmel = librosa.power_to_db(mel, ref=np.max, top_db=80.0)
-    sf_env = librosa.onset.onset_strength(
-        S=logmel, sr=SR, hop_length=HOP, lag=SUPERFLUX_LAG,
-        max_size=SUPERFLUX_MAX, detrend=True)
+    sf_kw = dict(sr=SR, hop_length=HOP, lag=SUPERFLUX_LAG,
+                 max_size=SUPERFLUX_MAX, detrend=True)
+    sf_env = librosa.onset.onset_strength(S=logmel, **sf_kw)
     add("superflux", librosa.util.fix_length(sf_env, size=n))
-    del mel, logmel, sf_env          # 긴 트랙에서 아래 HPSS와 겹치면 메모리가 모자란다
+
+    # ── 대역별 온셋 (L_rhythm). **파라미터는 위와 같은 값이고 대역만 나눈다.**
+    #    바뀌는 것이 대역 분할 하나뿐이어야 전후 비교가 성립한다 (HANDOFF §4-g).
+    mel_f = librosa.mel_frequencies(n_mels=N_MELS, fmin=FMIN, fmax=SR / 2)
+    edges, labels = [0], []
+    for lab, lo, hi in ONSET_BANDS:
+        idx = np.flatnonzero((mel_f >= lo) & (mel_f < hi))
+        assert len(idx), f"온셋 대역 {lab}에 mel 밴드가 없다"
+        edges.append(int(idx[-1]) + 1)
+        labels.append(lab)
+    multi = librosa.onset.onset_strength_multi(S=logmel, channels=edges, **sf_kw)
+    for lab, env in zip(labels, multi):
+        add(f"superflux:{lab}", librosa.util.fix_length(env, size=n))
+    del mel, logmel, sf_env, multi    # 긴 트랙에서 아래 HPSS와 겹치면 메모리가 모자란다
 
     # ── 대역 에너지 **비율** (L_spectral). 절대 레벨이 아니다 — 리미터가 못 지운다.
     lo_i = _band_idx(freqs, *BAND_LOW)
