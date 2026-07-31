@@ -64,6 +64,7 @@ OUT = ROOT / "out"
 # 겨냥 대역 셋 + 대조. **결과를 보기 전에 고정** — [D-21]
 PROBES = ["bandstop_low", "bandstop_mid", "bandstop_high"]
 CONTROL = "noise"        # 거의 아무것도 안 지운다. 겹침의 천장을 준다
+MATCHED = ["matched_low", "matched_mid", "matched_high"]   # §4-i. --matched
 
 
 def run_on(series_map: dict, scale: str, lenses: list[str]) -> dict:
@@ -93,6 +94,8 @@ def main() -> None:
     ap.add_argument("--scale", default="frame")
     ap.add_argument("--lens", default=pred.REFERENCE_LENS)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--matched", action="store_true",
+                    help="§4-i — ΔLUFS를 맞춘 대역으로. 예측 G′")
     ap.add_argument("--json", default="anchor_test.json")
     args = ap.parse_args()
 
@@ -115,6 +118,19 @@ def main() -> None:
             continue
         beat_s = lv.beat_seconds(p)
         tf = lv.transforms(beat_s)
+        meta: dict = {}
+        probes = list(PROBES)
+        if args.matched:
+            mt = lv.matched_transforms(p)
+            probes = []
+            for nm, (fn, mm) in mt.items():
+                lo, hi = mm["stopband_hz"]
+                # 캐시 이름에 실제 정지대역을 박는다 — 폭이 트랙·목표에 따라
+                # 달라지므로 이름이 같으면 낡은 캐시를 조용히 읽게 된다
+                key = f"{nm}_{lo:.0f}-{hi:.0f}"
+                tf[key] = fn
+                meta[key] = mm
+                probes.append(key)
 
         base_F, _ = lv.features_for(p, "identity", tf["identity"])
         base = run_on(mr.build_track(p, device=args.device, scales=[args.scale],
@@ -124,7 +140,7 @@ def main() -> None:
             continue
 
         rows: dict = {}
-        for tname in PROBES + [CONTROL]:
+        for tname in probes + [CONTROL]:
             F, dl = lv.features_for(p, tname, tf[tname])
             got = run_on(mr.build_track(p, device=args.device, scales=[args.scale],
                                         features=F), args.scale, lenses)
@@ -139,32 +155,61 @@ def main() -> None:
             ov = ld.overlap(za, zb, int(a["m_units"]))
             rows[tname] = {"dlufs": dl, "octaves": lv.BAND_OCTAVES.get(tname),
                            "overlap_exact": ov["exact"], "overlap_binned": ov["binned"],
-                           "n_units": int(n)}
+                           "n_units": int(n), "matched": meta.get(tname)}
 
         doc["track"][p.stem] = rows
         print(f"▸ {p.name}   ({args.scale}, {args.lens})")
-        print(f"   {'조작':16}{'겹침(1마디폭)':>14}{'겹침(정확)':>12}{'ΔLUFS':>9}{'옥타브':>8}")
+        print(f"   {'조작':24}{'겹침(1마디폭)':>11}{'겹침(정확)':>11}{'ΔLUFS':>9}{'옥타브':>8}")
         for tname, v in rows.items():
-            oc = f"{v['octaves']:.1f}" if v["octaves"] else "—"
-            print(f"   {tname:16}{v['overlap_binned'].get('p50', float('nan')):14.3f}"
-                  f"{v['overlap_exact'].get('p50', float('nan')):12.3f}"
+            mm = v.get("matched")
+            oc = (f"{mm['width_oct']:.2f}" if mm else
+                  f"{v['octaves']:.1f}" if v["octaves"] else "—")
+            print(f"   {tname:24}{v['overlap_binned'].get('p50', float('nan')):11.3f}"
+                  f"{v['overlap_exact'].get('p50', float('nan')):11.3f}"
                   f"{v['dlufs']:9.2f}{oc:>8}")
 
         # 판정 — 규칙은 결과 이전에 고정돼 있다
-        band_rows = {k: v for k, v in rows.items() if k in PROBES}
-        if len(band_rows) == len(PROBES):
+        band_rows = {k: v for k, v in rows.items() if k in probes}
+        if len(band_rows) == len(probes):
             worst = min(band_rows, key=lambda k: band_rows[k]["overlap_binned"]["p50"])
             fin = {k: v for k, v in band_rows.items() if np.isfinite(v["dlufs"])}
             loudest = min(fin, key=lambda k: fin[k]["dlufs"]) if fin else None
-            conf = (worst == "bandstop_mid" and loudest == "bandstop_mid")
+            is_mid = "mid" in worst
+            # §4-h 규칙(교란)은 매칭 안 했을 때만 걸린다. §4-i에서는 ΔLUFS가
+            # 같으므로 교란이 통제됐고, 남는 판정은 "mid가 최저인가"뿐이다
+            conf = (not args.matched) and is_mid and (loudest is not None
+                                                      and "mid" in loudest)
+            spread = (max(v["overlap_binned"]["p50"] for v in band_rows.values())
+                      - min(v["overlap_binned"]["p50"] for v in band_rows.values()))
             doc["track"][p.stem] = {
                 "rows": rows, "worst_overlap": worst, "largest_dlufs_drop": loudest,
-                "G_holds": bool(worst == "bandstop_mid"),
-                "confounded": bool(conf)}
-            note = ("  ⚠ **교란** — 겹침 하락과 ΔLUFS 둘 다 최대라 G를 성립으로 "
+                "mid_is_worst": bool(is_mid), "overlap_spread": float(spread),
+                "matched": bool(args.matched), "confounded": bool(conf)}
+            note = ("  ⚠ **교란** — 겹침 하락과 ΔLUFS 둘 다 최대라 성립으로 "
                     "읽지 않는다" if conf else "")
-            print(f"   → 겹침 최저: {worst} · ΔLUFS 최대 하락: {loudest}{note}")
+            print(f"   → 겹침 최저: {worst} · ΔLUFS 최대 하락: {loudest} · "
+                  f"대역 간 폭 {spread:.3f}{note}")
         print()
+
+    # ── §4-i 예측 G′ 판정. **규칙은 커밋 80740fe에 결과 이전 고정돼 있다.**
+    #    대역이 셋이라 특정 대역이 우연히 최저일 확률이 1/3이다:
+    #      4/4 → 1.2%   ≥3/4 → 11.1%   그 이하 → 불성립
+    #    11.1%를 "거의 유의"로 쓰지 않는다.
+    if args.matched:
+        got = [v for v in doc["track"].values() if isinstance(v, dict)
+               and "mid_is_worst" in v]
+        k, n = sum(v["mid_is_worst"] for v in got), len(got)
+        verdict = ("성립 (우연 1.2%)" if n and k == n else
+                   "약한 지지 — **유의하지 않다** (≥3/4 우연 11.1%)"
+                   if n == 4 and k == 3 else "불성립")
+        doc["G_prime"] = {"n_tracks": n, "n_mid_worst": k, "verdict": verdict,
+                          "rule": ("4/4=성립(1.2%) · 3/4=유의하지 않음(11.1%) · "
+                                   "2 이하=불성립. 커밋 80740fe에 고정")}
+        print(f"\n━━ 예측 G′ — mid가 겹침 최저인 트랙 {k}/{n} → **{verdict}**")
+        if got:
+            sp = [v["overlap_spread"] for v in got]
+            print(f"   대역 간 겹침 폭 {min(sp):.3f}~{max(sp):.3f} "
+                  f"(§4-h 매칭 전과 비교할 것)")
 
     OUT.mkdir(exist_ok=True)
     (OUT / args.json).write_text(json.dumps(doc, ensure_ascii=False, indent=1,

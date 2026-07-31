@@ -132,6 +132,19 @@ TARGETS = {
 # 그래서 ΔLUFS를 같이 낸다 ([M-32] — 통제를 출력이 아니라 라우드니스에 건다).
 BAND_OCTAVES = {"bandstop_low": 2.0, "bandstop_mid": 4.1, "bandstop_high": 3.3}
 
+# ── §4-i ΔLUFS 매칭 대역. **중심을 로그 주파수에서 고정하고 폭만 맞춘다.**
+#
+# §4-h의 예측 G가 교란으로 죽은 이유가 딱 하나였다 — mid가 겹침을 가장 크게
+# 떨어뜨리는데 라우드니스도 3~8배 더 지웠다. **LUFS 정규화로는 못 고친다**:
+# 이미 교란 뒤에 정규화하고 있고, 특징이 전부 게인 불변이라(실측 `gain` 반응
+# 4곡 × 4렌즈 전부 정확히 0.0000) 정규화가 아무것도 안 바꾼다.
+# 고칠 수 있는 것은 **지운 양을 맞추는 것**뿐이다 ([M-32]).
+MATCH_CENTERS = {"matched_low": 60.0, "matched_mid": 490.0, "matched_high": 6325.0}
+MATCH_TARGET_LU = -1.0     # 자연 폭에서의 값(−0.29 ~ −2.84) 사이. 결과를 보고 고르지 않는다
+MATCH_W_BOUNDS = (0.1, 7.0)   # 옥타브
+MATCH_TOL_LU = 0.03
+MATCH_EDGE = (25.0, 20000.0)
+
 
 # ─────────────────────────────────────────────────────────── 조작
 
@@ -187,6 +200,89 @@ def _lowband_shift(x: np.ndarray, beat_s: float) -> np.ndarray:
     d = int(round(beat_s / 2 * SR))
     shifted = np.concatenate([np.zeros(d, dtype=np.float32), band[:-d]]) if d else band
     return (x - band + shifted).astype(np.float32)
+
+
+def _stopband(center: float, w_oct: float) -> tuple[float, float]:
+    lo = max(MATCH_EDGE[0], center / 2 ** (w_oct / 2))
+    hi = min(MATCH_EDGE[1], center * 2 ** (w_oct / 2))
+    return lo, hi
+
+
+def match_width(L0, R0, center: float, target_lu: float) -> tuple[float, float, float]:
+    """정지대역 폭을 **이분 탐색**해 ΔLUFS를 목표에 맞춘다.
+
+    반환 `(폭_옥타브, ΔLUFS, 도달했는가)`. 상한 폭에서도 목표에 못 미치면
+    상한을 그대로 돌려주고 `False`를 단다 — **목표를 겹침 결과를 보고 낮추지
+    않기 위해서다**([D-21]). 낮추는 판단은 호출자가 세 대역의 도달 가능성만
+    보고 한다.
+    """
+    import pyloudnorm as pyln
+
+    meter = pyln.Meter(SR)
+    x0 = np.stack([L0, R0], axis=1)
+    base = meter.integrated_loudness(x0)
+
+    def dl(w):
+        lo, hi = _stopband(center, w)
+        h = _fir_bandstop(lo, hi)
+        y = np.stack([_apply(h, L0), _apply(h, R0)], axis=1)
+        return meter.integrated_loudness(y) - base
+
+    lo_w, hi_w = MATCH_W_BOUNDS
+    d_hi = dl(hi_w)
+    if d_hi > target_lu:          # 최대 폭으로도 목표만큼 못 지운다
+        return hi_w, d_hi, False
+    for _ in range(18):
+        mid = 0.5 * (lo_w + hi_w)
+        d = dl(mid)
+        if abs(d - target_lu) < MATCH_TOL_LU:
+            return mid, d, True
+        if d > target_lu:         # 덜 지웠다 → 넓힌다
+            lo_w = mid
+        else:
+            hi_w = mid
+    w = 0.5 * (lo_w + hi_w)
+    return w, dl(w), True
+
+
+def matched_transforms(path: Path, target_lu: float = MATCH_TARGET_LU) -> dict:
+    """§4-i — ΔLUFS를 맞춘 band-stop 3종. `{이름: (fn, 메타)}`.
+
+    **맞추고 나면 "mid"의 뜻이 바뀐다** — "120–2000 전체 제거"가 아니라
+    "490 Hz 중심의 ΔLUFS 매칭 슬라이스 제거"다. 실제 경계를 메타에 실어
+    산문이 그걸 인용하게 한다 ([D-23] [D-24]).
+
+    ## ⚠ ΔLUFS는 K-가중이다 — **매칭된 것은 에너지가 아니라 라우드니스다**
+
+    LUFS의 K-가중은 저역을 크게 깎는다. 그래서 저역에서 1 LU를 지우려면
+    **훨씬 넓은 대역**을 지워야 한다 — 실측 `Grievous Lady`에서 폭이
+    저역 4.63 · 중역 1.18 · 고역 1.66 옥타브로 갈렸다.
+
+    **이걸 결함으로 읽지 말 것.** [M-32]가 ΔLUFS를 고른 이유가 그것이다 —
+    통제를 **시스템 출력이 아니라 지각량**에 건다. "같은 만큼 들리게 지운다"가
+    통제이고 "같은 만큼 에너지를 지운다"가 아니다.
+
+    **다만 산출물에 실제 폭을 실어야 한다.** 안 실으면 "세 대역을 공평하게
+    지웠다"로 읽히는데, 공평한 것은 라우드니스이지 대역 폭이 아니다.
+    """
+    L0, R0 = feat_mod.read_raw(path)
+    fit = {n: match_width(L0, R0, c, target_lu) for n, c in MATCH_CENTERS.items()}
+    reached = [n for n, (_, _, ok) in fit.items() if not ok]
+    if reached:
+        # 도달 못 한 대역이 있으면 **공통 최댓값**으로 목표를 낮춘다.
+        # 필터의 성질이지 판독이 아니므로 사후 선택이 아니다 ([D-21]).
+        target_lu = max(d for _, d, _ in fit.values())
+        fit = {n: match_width(L0, R0, c, target_lu) for n, c in MATCH_CENTERS.items()}
+
+    out = {}
+    for n, (w, d, ok) in fit.items():
+        lo, hi = _stopband(MATCH_CENTERS[n], w)
+        h = _fir_bandstop(lo, hi)
+        out[n] = (lambda L, R, h=h: (_apply(h, L), _apply(h, R)),
+                  {"center_hz": MATCH_CENTERS[n], "width_oct": w,
+                   "stopband_hz": [lo, hi], "dlufs": d, "target_lu": target_lu,
+                   "reached": ok})
+    return out
 
 
 def transforms(beat_s: float) -> dict:
