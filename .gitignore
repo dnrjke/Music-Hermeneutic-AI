@@ -54,3 +54,7 @@ desktop.ini
 # ─── 예외: 주석은 반드시 커밋된다 ──────────────────────────
 # 커밋 해시가 사전 등록의 증거다. (Slice01.md §1-a)
 !Docs/annotations/**
+
+# V4 정답표 — 매칭 세션 전에 커밋하지 않는다 (§6-e)
+out/v4_key.json
+out/bundle_key.json
