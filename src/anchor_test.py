@@ -108,11 +108,13 @@ def main() -> None:
     print("⚠ 판정 규칙 (결과 이전 고정, 커밋 12e54e4): bandstop_mid가 겹침 하락과")
     print("   ΔLUFS **둘 다에서 최대**면 관측이 교란됐다고 쓰고 G를 성립으로 읽지 않는다\n")
 
-    doc: dict = {"note": "log-loss가 아니라 w_τ 겹침. 대상도 손실도 안 건드린다",
-                 "scale": args.scale, "lens": args.lens,
-                 "probes": PROBES, "control": CONTROL,
-                 "band_octaves": lv.BAND_OCTAVES, "track": {}}
+    # ── 0단: **특징 추출을 먼저 몰아서 한다.**
+    #    torch/CUDA가 올라온 뒤에 추출하면 RAM이 겹쳐 터진다 — 실제로 터졌다
+    #    (`spectral_centroid`가 (1025, n) float64를 잡는다). 추출은 디스크에
+    #    캐시되므로 1단은 그걸 읽기만 한다.
+    import gc
 
+    plans: dict = {}
     for p in mr.target_paths(args.track):
         if p.name not in reg:
             continue
@@ -121,17 +123,31 @@ def main() -> None:
         meta: dict = {}
         probes = list(PROBES)
         if args.matched:
-            mt = lv.matched_transforms(p)
             probes = []
-            for nm, (fn, mm) in mt.items():
+            for nm, (fn, mm) in lv.matched_transforms(p).items():
                 lo, hi = mm["stopband_hz"]
                 # 캐시 이름에 실제 정지대역을 박는다 — 폭이 트랙·목표에 따라
                 # 달라지므로 이름이 같으면 낡은 캐시를 조용히 읽게 된다
                 key = f"{nm}_{lo:.0f}-{hi:.0f}"
-                tf[key] = fn
-                meta[key] = mm
+                tf[key], meta[key] = fn, mm
                 probes.append(key)
+        plans[p] = (tf, probes, meta)
+        for tname in ["identity"] + probes + [CONTROL]:
+            lv.features_for(p, tname, tf[tname])
+            gc.collect()
+        if meta:
+            w = " · ".join(f"{k.split('_')[1]} {v['stopband_hz'][0]:.0f}–"
+                           f"{v['stopband_hz'][1]:.0f}Hz({v['width_oct']:.2f}oct,"
+                           f"{v['dlufs']:+.2f}LU)" for k, v in meta.items())
+            print(f"[매칭] {p.stem[:22]}  {w}")
+    print()
 
+    doc: dict = {"note": "log-loss가 아니라 w_τ 겹침. 대상도 손실도 안 건드린다",
+                 "scale": args.scale, "lens": args.lens,
+                 "probes": PROBES, "control": CONTROL,
+                 "band_octaves": lv.BAND_OCTAVES, "track": {}}
+
+    for p, (tf, probes, meta) in plans.items():
         base_F, _ = lv.features_for(p, "identity", tf["identity"])
         base = run_on(mr.build_track(p, device=args.device, scales=[args.scale],
                                      features=base_F), args.scale, lenses)
