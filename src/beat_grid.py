@@ -88,13 +88,95 @@ TOLERANCES = (0.5, 3.0)          # 보고만 한다. 판정에 쓰지 않는다 
 # ─────────────────────────────────────────────────────────── 격자
 
 def run_grid(path: Path, checkpoint: str, dbn: bool, device: str) -> dict:
-    """beat_this 1회 실행. 반환은 초 단위 배열 둘."""
+    """beat_this 1회 실행. 반환은 초 단위 배열 둘.
+
+    `dbn=True`는 **Viterbi만 별도 프로세스로 격리한다.** 알고리즘은 안 바꾼다 —
+    `_isolated_dbn()` 참조.
+    """
     from beat_this.inference import File2Beats
 
+    if dbn:
+        return _isolated_dbn(path, checkpoint, device)
     f2b = File2Beats(checkpoint_path=checkpoint, device=device, dbn=dbn)
     beats, downbeats = f2b(str(path))
     return {"beats": np.asarray(beats, dtype=float),
             "downbeats": np.asarray(downbeats, dtype=float)}
+
+
+# ── DBN 격리 (2026-07-31). **292 s 트랙에서 madmom이 죽는다.**
+#
+#     numpy._core._exceptions._ArrayMemoryError:
+#     Unable to allocate 238. MiB ... shape (14324, 4347), dtype uint32
+#
+# Viterbi 역추적 포인터 배열이다. 238 MiB는 큰 값이 아닌데 못 잡는 이유는
+# **같은 프로세스에 토치와 292 s 오디오가 앉아 있어서**다. 특징 추출에서 쓴
+# 격리와 같은 처방이고, 여기서는 층 분리가 더 깔끔하다 —
+# **활성값 층은 조건과 무관하다**([M-26]). 그래서:
+#
+#     이 프로세스(토치)  오디오 → Audio2Frames → 로짓 → combined_act
+#     격리 프로세스        combined_act → madmom Viterbi → 비트/다운비트
+#
+# `combined_act`를 넘기므로 **madmom 쪽에 토치가 아예 안 들어간다.** 그리고
+# 넘기는 것이 float64 (n × 2) 배열이라 **수치가 바뀔 여지가 0이다** — 자르거나
+# 다시 계산하지 않는다([L-19] 계열 실수를 여기서 반복하지 않는다).
+#
+# `combined_act` 구성은 `beat_this/model/postprocessor.py`의 `_postp_dbn_item`과
+# DBN 생성자 인자를 그대로 옮긴 것이고, `beat_grid_paramspace.run_dbn`이 이미
+# 같은 미러링으로 기존 DBN 값을 재현했다. `--verify-dbn`으로 다시 확인한다.
+
+DBN_KWARGS = {"beats_per_bar": [3, 4], "min_bpm": 55.0, "max_bpm": 215.0,
+              "fps": 50, "transition_lambda": 100}
+
+
+def _combined_act(path: Path, checkpoint: str, device: str) -> np.ndarray:
+    """`_postp_dbn_item`이 madmom에 넘기는 바로 그 (n × 2) 배열."""
+    from beat_this.inference import Audio2Frames, load_audio
+
+    sig, sr = load_audio(str(path))
+    beat_lg, down_lg = Audio2Frames(checkpoint_path=checkpoint, device=device)(sig, sr)
+    eps = 1e-5
+    bp = (beat_lg.double().sigmoid() * (1 - eps) + eps / 2).cpu().numpy()
+    dp = (down_lg.double().sigmoid() * (1 - eps) + eps / 2).cpu().numpy()
+    return np.vstack((np.maximum(bp - dp, eps / 2), dp)).T
+
+
+def _decode_act(act: np.ndarray) -> dict:
+    """madmom Viterbi. **토치를 안 import 한다.**"""
+    from madmom.features.downbeats import DBNDownBeatTrackingProcessor
+
+    out = DBNDownBeatTrackingProcessor(**DBN_KWARGS)(act)
+    return {"beats": np.asarray(out[:, 0], dtype=float),
+            "downbeats": np.asarray(out[out[:, 1] == 1][:, 0], dtype=float)}
+
+
+def _isolated_dbn(path: Path, checkpoint: str, device: str) -> dict:
+    import subprocess
+    import tempfile
+
+    act = _combined_act(path, checkpoint, device)
+    with tempfile.TemporaryDirectory() as td:
+        a, b = Path(td) / "act.npy", Path(td) / "grid.npz"
+        np.save(a, act)
+        del act
+        # **자식을 띄우기 전에 부모를 비운다.** 이 기계의 커밋 한도 가용이 4 GB대라
+        # 격리만으로는 부족했다 — 부모가 모델·오디오를 쥔 채 자식이 317 MiB를
+        # 요구하다 한 번 죽었다. 격리는 필요조건이지 충분조건이 아니었다.
+        import gc
+        gc.collect()
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except Exception:                            # noqa: BLE001
+            pass
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve()),
+                            "--decode-act", str(a), "--decode-out", str(b)],
+                           capture_output=True, text=True)
+        if not b.exists():
+            raise RuntimeError(f"DBN 격리 디코드 실패:\n{r.stdout}\n{r.stderr}")
+        # `np.load`는 게으르고 파일을 붙잡는다. 임시디렉터리 정리가 Windows에서
+        # 그대로 죽는다 — 배열을 복사해서 닫고 나간다.
+        with np.load(b) as z:
+            return {"beats": z["beats"].copy(), "downbeats": z["downbeats"].copy()}
 
 
 def sweep_threshold(path: Path, checkpoint: str, device: str,
@@ -448,6 +530,40 @@ def plot(rows: list[dict], dest: Path) -> None:
     plt.close(fig)
 
 
+def _verify_dbn(device: str) -> None:
+    """격리 DBN이 `File2Beats(dbn=True)`와 **같은 값**을 내는지 확인한다.
+
+    HPSS·STFT 청킹 때와 같은 계기 점검이다. 그때 한 번 틀렸고(STFT를 청크마다
+    다시 뜨자 경계 패딩 때문에 값이 어긋났다) 그 교훈이 여기 걸려 있다 —
+    **격리는 자르는 것이 아니라 옮기는 것이어야 한다.**
+
+    292 s 트랙은 통짜 쪽이 죽으므로 대조가 안 된다. **되는 트랙에서 확인하고,
+    안 되는 트랙은 그 확인을 근거로 격리본을 쓴다.**
+    """
+    from beat_this.inference import File2Beats
+
+    paths = sorted(p for p in TARGET_DIR.iterdir()
+                   if p.suffix.lower() in {".wav", ".flac", ".mp3"})
+    print("격리 DBN 검증 — 통짜 `File2Beats(dbn=True)` 대비\n")
+    print(f"   {'트랙':24}{'통짜':>8}{'격리':>8}{'비트 최대|Δ|':>13}"
+          f"{'다운비트 최대|Δ|':>16}")
+    for p in paths:
+        try:
+            f2b = File2Beats(checkpoint_path=CHECKPOINTS[0], device=device, dbn=True)
+            wb, wd = f2b(str(p))
+        except Exception as e:                       # noqa: BLE001
+            print(f"   {p.stem[:22]:24}{'죽음':>8}"
+                  f"{'':>8}  ← {type(e).__name__}: {str(e)[:44]}")
+            continue
+        g = _isolated_dbn(p, CHECKPOINTS[0], device)
+        db = (np.abs(np.asarray(wb) - g["beats"]).max()
+              if len(wb) == len(g["beats"]) else float("nan"))
+        dd = (np.abs(np.asarray(wd) - g["downbeats"]).max()
+              if len(wd) == len(g["downbeats"]) else float("nan"))
+        print(f"   {p.stem[:22]:24}{len(wb):8d}{len(g['beats']):8d}"
+              f"{db:13.3e}{dd:16.3e}")
+
+
 # ─────────────────────────────────────────────────────────── main
 
 def main() -> None:
@@ -461,7 +577,20 @@ def main() -> None:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--force", action="store_true",
                     help="사전 등록 잠금 우회. 쓰지 말 것")
+    ap.add_argument("--decode-act", help="내부용 — 격리 프로세스 Viterbi 입력")
+    ap.add_argument("--decode-out", help="내부용 — 격리 프로세스 Viterbi 출력")
+    ap.add_argument("--verify-dbn", action="store_true",
+                    help="격리 DBN이 File2Beats(dbn=True)와 같은 값을 내는지 확인")
     args = ap.parse_args()
+
+    if args.decode_act:
+        g = _decode_act(np.load(args.decode_act))
+        np.savez(args.decode_out, **g)
+        return
+
+    if args.verify_dbn:
+        _verify_dbn(args.device)
+        return
 
     print("=" * 78)
     print("  D3 — 다운비트 격자")
