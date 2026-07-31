@@ -162,6 +162,16 @@ HPSS_CHUNK = 4096      # 프레임. 시간축 블록 크기
 HPSS_HALO = 64         # 프레임. librosa 기본 하모닉 커널(31)의 반경보다 넉넉히 크다
 
 
+def _chunked(S: np.ndarray, fn) -> np.ndarray:
+    """프레임마다 독립인 스펙트럼 통계를 시간축 블록으로 계산한다.
+
+    **값이 정확히 같다** — 프레임 간 의존이 없으므로 덧댐도 필요 없다. 오직
+    메모리 때문이다(librosa가 float64로 올린다).
+    """
+    return np.concatenate([fn(S[:, a: a + HPSS_CHUNK])
+                           for a in range(0, S.shape[1], HPSS_CHUNK)])
+
+
 def hpss_perc_ratio(S: np.ndarray) -> np.ndarray:
     """percussive / (harmonic + percussive). **시간축을 블록으로 잘라 계산한다.**
 
@@ -257,8 +267,13 @@ def extract_from(L: np.ndarray, R: np.ndarray) -> Features:
         add(f"crest:{int(lo)}", b.max(axis=0) / (b.mean(axis=0) + eps))
 
     # ── centroid / flatness (L_timbre). riser = centroid↑ + flatness↑
-    add("centroid", librosa.feature.spectral_centroid(S=S_mono, sr=SR)[0])
-    add("flatness", librosa.feature.spectral_flatness(S=S_mono)[0])
+    #    **시간축 블록으로 계산한다.** librosa가 내부에서 float64로 올리므로
+    #    (1025 × 22627)이 177 MB가 되고, torch가 올라온 프로세스에서 실제로
+    #    터졌다. 둘 다 프레임마다 독립이라 블록 처리가 **정확히 동일하다** —
+    #    HPSS와 달리 덧댐도 필요 없다.
+    add("centroid", _chunked(S_mono, lambda B: librosa.feature.spectral_centroid(
+        S=B, sr=SR)[0]))
+    add("flatness", _chunked(S_mono, lambda B: librosa.feature.spectral_flatness(S=B)[0]))
 
     # ── HPSS 비율 (L_timbre). breakdown 검출
     add("hpss:perc", hpss_perc_ratio(S_mono))
@@ -266,14 +281,28 @@ def extract_from(L: np.ndarray, R: np.ndarray) -> Features:
 
     # ── 스테레오 (L_space). §4가 `L_space`를 넣은 이유가 원문 §16의 대표 질문
     #    "왜 이 구간에서 공간이 갑자기 열린다고 느껴질까"라 이 셋이 없으면 답이 없다.
+    #    **여기가 추출의 최대 피크였다** — `SL`·`SR_`·`mid`·`side`·`lm`·`rm`이
+    #    동시에 살아 있으면 (1025 × 50366) 배열이 여섯 장이다.
+    #
+    #    STFT 둘은 통짜로 두고 **파생량만** 블록으로 접는다. 청크마다 STFT를
+    #    다시 뜨면 `center=True`의 경계 패딩 때문에 값이 달라진다 — 실제로
+    #    midside가 0.18까지 어긋났다. 이미 계산된 배열을 자르는 것은 안전하다.
     SL = np.abs(librosa.stft(L, n_fft=N_FFT, hop_length=HOP))
     SR_ = np.abs(librosa.stft(R, n_fft=N_FFT, hop_length=HOP))
-    mid, side = 0.5 * (SL + SR_), 0.5 * np.abs(SL - SR_)
-    add("midside", side.sum(axis=0) / (mid.sum(axis=0) + eps))
-    add("width", side.max(axis=0) / (mid.max(axis=0) + eps))
-    lm, rm = SL - SL.mean(axis=0), SR_ - SR_.mean(axis=0)
-    add("corr", (lm * rm).sum(axis=0)
-        / (np.sqrt((lm ** 2).sum(axis=0) * (rm ** 2).sum(axis=0)) + eps))
+    ms, wd, cr = [], [], []
+    for a in range(0, SL.shape[1], HPSS_CHUNK):
+        sl, sr = SL[:, a: a + HPSS_CHUNK], SR_[:, a: a + HPSS_CHUNK]
+        mid, side = 0.5 * (sl + sr), 0.5 * np.abs(sl - sr)
+        ms.append(side.sum(axis=0) / (mid.sum(axis=0) + eps))
+        wd.append(side.max(axis=0) / (mid.max(axis=0) + eps))
+        del mid, side
+        lm, rm = sl - sl.mean(axis=0), sr - sr.mean(axis=0)
+        cr.append((lm * rm).sum(axis=0)
+                  / (np.sqrt((lm ** 2).sum(axis=0) * (rm ** 2).sum(axis=0)) + eps))
+        del lm, rm
+    del SL, SR_
+    for nm, v in (("midside", ms), ("width", wd), ("corr", cr)):
+        add(nm, np.concatenate(v))
 
     X = np.stack(cols, axis=1).astype(np.float32)
     times = librosa.frames_to_time(np.arange(n), sr=SR, hop_length=HOP)
