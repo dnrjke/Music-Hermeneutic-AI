@@ -258,6 +258,25 @@ def build_scale(track: str, scale: str, F: "feat_mod.Features",
     if len(X) < 8:
         return None
     unit_s = float(np.median(pairs[1] - pairs[0]))
+    # ── 퇴화 단위 진단 (2026-07-31). **격자에 0.08~0.4 s짜리 "마디"가 있다.**
+    #
+    # `beat_this`의 `minimal` 후처리가 다운비트를 촘촘히 찍는 자리가 있고 그
+    # 사이가 그대로 한 단위가 된다. **DBN 조건에서는 0개**이므로 후처리 산물이다
+    # (체크포인트에 따라도 다르다 — `final2`/Swift Swing은 0개).
+    #
+    # 시간 몫은 0.0~2.5%로 작고 **집계 결과에는 검출 가능한 오염이 없다** —
+    # 상위 k 점유가 기저율과 같다. 그런데 **`B` 최대 봉우리의 상위1 후보가
+    # 짧은 단위인 트랙이 3/4**였다(p = 0.00095). (d)가 인용할 자리를 "최대 `B`
+    # 봉우리"로 고르면 거기가 걸린다 — HANDOFF §5-c.
+    dur = pairs[1] - pairs[0]
+    degen = dur < 0.5 * unit_s if scale != "frame" else np.zeros(len(dur), bool)
+    if degen.any():
+        warnings = warnings + [
+            f"degenerate_units[{scale}]: {int(degen.sum())}/{len(dur)}개가 "
+            f"단위 중앙({unit_s:.2f}s)의 절반 미만이다 (최소 {dur.min():.3f}s, "
+            f"시간 몫 {dur[degen].sum() / dur.sum():.1%}). 후처리 산물이고 "
+            f"DBN 조건에서는 0개다 — 집계는 안 흔들리지만 **인용 자리 선택이 "
+            f"걸린다** (HANDOFF §5-c)"]
     n_in = np.round((pairs[1] - pairs[0]) / hop_s).astype(int)
     edges_flat = np.concatenate([pairs[0], [pairs[1][-1]]])
     return ScaleSeries(
