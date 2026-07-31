@@ -60,11 +60,39 @@ import predictor as pred         # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
+CURVES = OUT / "predictor"
 
 # 겨냥 대역 셋 + 대조. **결과를 보기 전에 고정** — [D-21]
 PROBES = ["bandstop_low", "bandstop_mid", "bandstop_high"]
 CONTROL = "noise"        # 거의 아무것도 안 지운다. 겹침의 천장을 준다
 MATCHED = ["matched_low", "matched_mid", "matched_high"]   # §4-i. --matched
+# §4-j `--all`. `identity`는 Δfeat = 0이라 애초에 제외 ([D-21] 제외 규칙)
+ALL_PROBES = ["gain", "noise", "mono_fold", "widen", "bandstop_low", "bandstop_mid",
+              "bandstop_high", "compress", "lowband_shift", "phase_rand"]
+
+
+def unit_displacement(F0, F1, path, scale, device):
+    """§4-j — 조작이 **단위 스케일 표준화 좌표**를 얼마나 움직였나. 차원별.
+
+    예측기가 보는 좌표와 같아야 하므로:
+      1. 원본·교란본을 **같은 격자**로 접는다 (`build_track(features=...)`)
+      2. **원본의** 중앙값·MAD·`Z_CLIP`으로 둘 다 표준화한다
+
+    프레임 수준 특징에서 바로 재면 예측기가 실제로 쓰는 좌표가 아니다 —
+    상위 스케일에서는 단위 평균이 변동을 줄이기 때문이다.
+    """
+    a = mr.build_track(path, device=device, scales=[scale], features=F0).get(scale)
+    b = mr.build_track(path, device=device, scales=[scale], features=F1).get(scale)
+    if a is None or b is None:
+        return None
+    n = min(a.n, b.n)
+    X0, X1 = a.X[:n].astype(np.float64), b.X[:n].astype(np.float64)
+    med = np.median(X0, axis=0)
+    mad = np.median(np.abs(X0 - med), axis=0) * 1.4826
+    sc = np.maximum(mad, pred.SCALE_FLOOR_REL * np.abs(med)).clip(min=1e-9)
+    z0 = np.clip((X0 - med) / sc, -pred.Z_CLIP, pred.Z_CLIP)
+    z1 = np.clip((X1 - med) / sc, -pred.Z_CLIP, pred.Z_CLIP)
+    return np.median((z1 - z0) ** 2, axis=0), a.names
 
 
 def run_on(series_map: dict, scale: str, lenses: list[str]) -> dict:
@@ -85,6 +113,61 @@ def run_on(series_map: dict, scale: str, lenses: list[str]) -> dict:
                  "times": r["times"]} for ln in lenses}
 
 
+def score_h(doc: dict, scale: str, lens: str) -> dict:
+    """§4-j 예측 H — `anchor_perturbed`가 효율을 예측하는가.
+
+    **트랙을 블록으로 묶는다.** 각 트랙 안에서 두 양을 순위로 바꾸고 그 순위를
+    풀링해 Spearman을 낸다. 안 묶고 풀링하면 트랙 간 효과("긴 곡/짧은 곡")가
+    상관을 만든다.
+
+    제외 규칙도 결과 이전 고정 — `Δfeat`가 `noise`의 `Δfeat`보다 작으면
+    **분모가 잡음 바닥이라 비율이 발산한다.**
+    """
+    from scipy.stats import rankdata, spearmanr
+
+    per, xs, ys, excluded = {}, [], [], []
+    for tr, v in doc["track"].items():
+        rows = v.get("rows", v)
+        z = CURVES / f"{tr}__{scale}__{lens}.npz"
+        if not z.exists():
+            continue
+        zz = np.load(z, allow_pickle=False)
+        if "dim_anchor" not in zz:
+            continue
+        anc = np.nanmean(zz["dim_anchor"], axis=0)          # 차원별 앵커 (시간 평균)
+        floor = (rows.get(CONTROL) or {}).get("dfeat", 0.0)
+        px, py, keys = [], [], []
+        for tname, r in rows.items():
+            if "dfeat_dim" not in r or tname == CONTROL:
+                continue
+            d = np.asarray(r["dfeat_dim"], dtype=float)
+            tot = float(d.sum())
+            if tot <= floor or tot <= 0:
+                excluded.append(f"{tr}|{tname}")
+                continue
+            px.append(float((d * anc[:len(d)]).sum() / tot))   # anchor_perturbed
+            py.append((1.0 - r["overlap_binned"]["p50"]) / tot)  # 효율
+            keys.append(tname)
+        if len(px) < 3:
+            continue
+        rho, p = spearmanr(px, py)
+        per[tr] = {"n": len(px), "rho": float(rho), "p": float(p), "probes": keys,
+                   "anchor_perturbed": px, "efficiency": py}
+        xs.extend(rankdata(px).tolist())
+        ys.extend(rankdata(py).tolist())
+
+    if len(xs) < 5:
+        return {"per_track": per, "n": len(xs), "rho": float("nan"),
+                "p": float("nan"), "verdict": "점이 모자라 판정 불가",
+                "excluded": excluded}
+    rho, p = spearmanr(xs, ys)
+    verdict = ("성립" if (rho > 0 and p < 0.05) else "불성립")
+    return {"per_track": per, "n": len(xs), "rho": float(rho), "p": float(p),
+            "verdict": verdict, "excluded": excluded,
+            "rule": ("트랙 내 순위로 바꾼 뒤 풀링 Spearman. ρ>0 & p<0.05면 성립. "
+                     "커밋 0acc098에 고정")}
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -96,6 +179,8 @@ def main() -> None:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--matched", action="store_true",
                     help="§4-i — ΔLUFS를 맞춘 대역으로. 예측 G′")
+    ap.add_argument("--all", action="store_true",
+                    help="§4-j — 전 조작 + Δfeat·효율·anchor_perturbed. 예측 H")
     ap.add_argument("--json", default="anchor_test.json")
     args = ap.parse_args()
 
@@ -121,7 +206,7 @@ def main() -> None:
         beat_s = lv.beat_seconds(p)
         tf = lv.transforms(beat_s)
         meta: dict = {}
-        probes = list(PROBES)
+        probes = ALL_PROBES if args.all else list(PROBES)
         if args.matched:
             probes = []
             for nm, (fn, mm) in lv.matched_transforms(p).items():
@@ -172,6 +257,13 @@ def main() -> None:
             rows[tname] = {"dlufs": dl, "octaves": lv.BAND_OCTAVES.get(tname),
                            "overlap_exact": ov["exact"], "overlap_binned": ov["binned"],
                            "n_units": int(n), "matched": meta.get(tname)}
+            if args.all:
+                disp = unit_displacement(base_F, F, p, args.scale, args.device)
+                if disp is not None:
+                    d_d, names = disp
+                    rows[tname]["dfeat_dim"] = d_d.tolist()
+                    rows[tname]["dfeat"] = float(d_d.sum())
+                    rows[tname]["feature_names"] = names
 
         doc["track"][p.stem] = rows
         print(f"▸ {p.name}   ({args.scale}, {args.lens})")
@@ -206,6 +298,20 @@ def main() -> None:
             print(f"   → 겹침 최저: {worst} · ΔLUFS 최대 하락: {loudest} · "
                   f"대역 간 폭 {spread:.3f}{note}")
         print()
+
+    # ── §4-j 예측 H 판정. **규칙은 커밋 0acc098에 결과 이전 고정돼 있다.**
+    if args.all:
+        doc["H"] = score_h(doc, args.scale, args.lens)
+        h = doc["H"]
+        print("\n━━ 예측 H — anchor가 높은 좌표를 움직이면 효율이 높은가")
+        print(f"   {'트랙':24}{'n':>3}{'Spearman ρ':>12}   (보조. 판정에 안 씀)")
+        for tr, v in h["per_track"].items():
+            print(f"   {tr[:22]:24}{v['n']:3d}{v['rho']:12.3f}")
+        print(f"   **블록 Spearman (주 판정)  n={h['n']}  ρ={h['rho']:.3f}  "
+              f"p={h['p']:.4f}  → {h['verdict']}**")
+        if h.get("excluded"):
+            print(f"   제외 {len(h['excluded'])}점 (Δfeat가 noise 바닥 이하): "
+                  f"{sorted(set(x.split('|')[1] for x in h['excluded']))}")
 
     # ── §4-i 예측 G′ 판정. **규칙은 커밋 80740fe에 결과 이전 고정돼 있다.**
     #    대역이 셋이라 특정 대역이 우연히 최저일 확률이 1/3이다:
