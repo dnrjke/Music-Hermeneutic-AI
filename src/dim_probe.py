@@ -292,23 +292,39 @@ def score_no(doc: dict, ref_rho: float = 0.927, ref_n: int = 80) -> dict:
     # N② — 분산 상관이 §4-k(0.927)보다 유의하게 낮은가. Fisher z 양표본
     rho = float(I.get("variance", {}).get("rho", np.nan))
     n = int(I.get("n", 0))
+    # **선언은 `|ρ|`다** (§6-a 예측 N②). 부호 있는 ρ를 쓰면 관대해진다 —
+    # 등크기 교란에서 상관이 음수로 뒤집힐 수 있고(저분산 차원이 더 크게
+    # 무너진다), 그러면 "분산이 여전히 지배한다"를 "낮아졌다"로 읽게 된다
     if np.isfinite(rho) and n > 3 and ref_n > 3:
-        z = (np.arctanh(rho) - np.arctanh(ref_rho)) / np.sqrt(1 / (n - 3) + 1 / (ref_n - 3))
-        pN = float(norm.cdf(z))          # 단측: 낮아졌는가
+        z = ((np.arctanh(abs(rho)) - np.arctanh(abs(ref_rho)))
+             / np.sqrt(1 / (n - 3) + 1 / (ref_n - 3)))
+        pN = float(norm.cdf(z))          # 단측: |ρ|가 낮아졌는가
     else:
         z, pN = float("nan"), float("nan")
-    N = {"displacement_cv": cv, "variance_rho": rho, "reference_rho": ref_rho,
+    N = {"displacement_cv": cv, "variance_rho": rho, "variance_abs_rho": abs(rho),
+         "reference_rho": ref_rho,
          "fisher_z": float(z), "p": pN,
-         "rule": "분산 상관이 §4-k의 0.927보다 유의하게 낮다 (Fisher z 단측 p<0.05)",
+         "rule": "**|ρ|**가 §4-k의 0.927보다 유의하게 낮다 (Fisher z 단측 p<0.05)",
          "verdict": "성립" if np.isfinite(pN) and pN < 0.05 else "불성립"}
 
     # O — blocked Spearman < 0 + 트랙 내 순열 null
+    # **렌즈 부분공간 밖 차원을 뺀다** ([L-30]). 그 차원들의 교란량은 해석적
+    # 0이고 관측이 아니다 — 계기 점검의 재료지 상관의 재료가 아니다. 안 빼면
+    # 상관이 "안/밖 구분"을 재고, 실제로 **부호가 뒤집혔다**:
+    #
+    #     L_spectral  전체 20차원 ρ=+0.664  →  렌즈 안 5차원 ρ=−0.325
+    #     L_space     전체 20차원 ρ=+0.615  →  렌즈 안 3차원 ρ=−0.375
+    #
+    # `L_all`은 20차원 전부가 안이라 값이 안 바뀐다 — 그래서 주 조건에서는
+    # 이 결함이 **안 보였다.**
     blocks, ys, per = [], [], {}
     for tr, v in doc["track"].items():
         a = np.asarray(v["retrieval_proximity"], dtype=float)
         b = np.asarray(v["disruption"], dtype=float)
-        m = np.isfinite(a) & np.isfinite(b)
-        if m.sum() < 5:
+        inside = np.zeros(len(a), dtype=bool)
+        inside[pred.lens_index(list(v["names"]), doc["lens"])] = True
+        m = np.isfinite(a) & np.isfinite(b) & inside
+        if m.sum() < 3:
             continue
         blocks.append(rankdata(a[m]))
         ys.extend(rankdata(b[m]).tolist())
@@ -328,7 +344,8 @@ def score_no(doc: dict, ref_rho: float = 0.927, ref_n: int = 80) -> dict:
         obs, pO = float("nan"), float("nan")
     neg = sum(v < 0 for v in per.values())
     O = {"blocked_rho": obs, "perm_null_p": pO, "per_track": per,
-         "n_negative": neg, "n_tracks": len(per),
+         "n_negative": neg, "n_tracks": len(per), "n_dims_scored": len(ys),
+         "note": "렌즈 부분공간 안 차원만 센다 — 밖은 해석적 0이라 관측이 아니다 [L-30]",
          "rule": "blocked Spearman < 0 + 순열 null 단측 p<0.05. 보조로 부호 4/4",
          "verdict": ("판정 불가 — N이 불성립이다 [D-19]" if N["verdict"] != "성립"
                      else "성립" if np.isfinite(obs) and obs < 0 and pO < 0.05
@@ -466,8 +483,9 @@ def main() -> None:
     N, O = doc["NO"]["N"], doc["NO"]["O"]
     print("━━ §6-a 예측 N — 크기 축이 실제로 사라졌는가 (선언 c8c16c6)")
     print(f"   실현 변위 변동계수 {N['displacement_cv']:.1%}")
-    print(f"   분산 상관 ρ={N['variance_rho']:+.3f} vs §4-k {N['reference_rho']:+.3f}"
-          f"  Fisher z={N['fisher_z']:+.2f}  p={N['p']:.4g} → **{N['verdict']}**")
+    print(f"   분산 상관 |ρ|={N['variance_abs_rho']:.3f} (ρ={N['variance_rho']:+.3f}) "
+          f"vs §4-k 0.927  Fisher z={N['fisher_z']:+.2f}  p={N['p']:.4g}"
+          f" → **{N['verdict']}**")
     print("━━ §6-a 예측 O — retrieval_proximity가 검색 민감도를 가리키는가")
     print(f"   blocked ρ={O['blocked_rho']:+.3f}  순열 null p={O['perm_null_p']:.4f}"
           f"  부호 음수 {O['n_negative']}/{O['n_tracks']} → **{O['verdict']}**")
