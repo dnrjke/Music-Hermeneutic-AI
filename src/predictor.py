@@ -162,6 +162,7 @@ QBLOCK = 384           # 질의 블록. 표준화 통계 갱신 단위이기도 
 N_CAL = 400            # 보정에 쓰는 질의 수 상한. 나머지가 보고 집합이다
 SCALE_FLOOR_REL = 0.05  # 러닝 척도의 상대 하한. 아래 §"러닝 표준화" 참조
 Z_CLIP = 6.0           # 표준화 좌표 절단. 아래 §"꼬리 자르기" 참조
+DEGENERATE_MULT = 0.5  # [M-41] 퇴화 단위 = 단위 중앙의 이 배수 미만. §5-d 자격 1
 
 # 보정 격자는 **무차원 배수**다 ([M-21] [D-21]).
 #
@@ -220,20 +221,44 @@ class Setup:
     report: np.ndarray       # 보고 집합 = queries − cal
     n_elig: np.ndarray       # (n,) 각 t의 후보 수
     n_cold: int
+    # ── §5-d 인용 자격. 기본값 None/`m_units`면 §4와 같은 거동이다
+    cand_mask: np.ndarray | None = None   # (n,) True인 τ만 후보로 쓴다
+    lag: int = 0                          # 최소 지연. `τ ≤ t − lag`
 
 
-def setup(series: "mr.ScaleSeries", k: int = K_CONTEXT) -> Setup | None:
+def degenerate_units(series: "mr.ScaleSeries") -> np.ndarray:
+    """[M-41] 퇴화 단위 — 길이가 단위 중앙의 **절반 미만**인 단위.
+
+    임계가 격자 자신에 상대적이라 자유 파라미터가 아니다. 프레임 스케일은
+    단위가 균일하므로 항상 전부 False다.
+    """
+    dur = np.diff(series.edges)
+    return dur < DEGENERATE_MULT * float(np.median(dur))
+
+
+def setup(series: "mr.ScaleSeries", k: int = K_CONTEXT,
+          cand_mask: np.ndarray | None = None,
+          lag: int | None = None) -> Setup | None:
     """질의 자격 판정 + 보정/보고 분할.
 
     콜드 스타트는 **결함이 아니라 기능**이다(`Slice01.md` §4). 히스토리가 빈
     곡 시작부에는 "어느 과거를 잇는가"에 답이 없다 — 정당한 null로 보고하고
     통계에서 뺀다. 명시적으로 처리하지 않으면 초반에 허위 확신이 나온다.
+
+    `cand_mask`·`lag`은 §5-d 인용 자격이다. **기본값은 원래 거동이다** —
+    §4 발표 수치를 재현할 수 있어야 하므로 마스크는 옵트인이다.
     """
-    n, m = series.n, series.m_units
+    n = series.n
+    m = series.m_units if lag is None else int(lag)
     t = np.arange(n)
     # 후보 τ의 조건: 컨텍스트가 있고(τ ≥ k−1), 타깃 x_{τ+1}이 존재하고, τ ≤ t−m
-    n_elig = np.clip(t - m - (k - 1) + 1, 0, None)
-    n_elig = np.minimum(n_elig, max(0, n - 1 - (k - 1)))
+    base = np.zeros(n, dtype=bool)
+    base[k - 1: max(k - 1, n - 1)] = True
+    if cand_mask is not None:
+        base &= np.asarray(cand_mask, dtype=bool)
+    cs = np.cumsum(base)
+    j = t - m
+    n_elig = np.where(j >= 0, cs[np.clip(j, 0, n - 1)], 0)
     ok = (t >= k - 1) & (t + 1 <= n - 1) & (n_elig >= MIN_CAND)
     q = np.flatnonzero(ok)
     if len(q) < MIN_QUERIES:
@@ -242,7 +267,10 @@ def setup(series: "mr.ScaleSeries", k: int = K_CONTEXT) -> Setup | None:
     cal = q[::step][:N_CAL]
     report = np.setdiff1d(q, cal)
     return Setup(series=series, queries=q, cal=cal, report=report,
-                 n_elig=n_elig, n_cold=int((~ok).sum()))
+                 n_elig=n_elig, n_cold=int((~ok).sum()),
+                 cand_mask=(None if cand_mask is None
+                            else np.asarray(cand_mask, dtype=bool)),
+                 lag=m)
 
 
 # ─────────────────────────────────────────────────────────── 블록 순회
@@ -275,7 +303,10 @@ class Engine:
         s = st.series
         self.dev = _device()
         self.n, self.D = s.X.shape
-        self.m = s.m_units
+        self.m = st.lag or s.m_units
+        # §5-d 자격 1. `allow()`에서 AND로 걸린다
+        self.cmask = (None if st.cand_mask is None else
+                      torch.from_numpy(st.cand_mask).to(self.dev))
         self.Xr = torch.from_numpy(np.ascontiguousarray(s.X)).to(self.dev)
         self.Cr = torch.from_numpy(_context(s.X, k)).to(self.dev)
         self.lidx = {
@@ -302,10 +333,18 @@ class Engine:
         return med, torch.maximum(mad, floor).clamp(min=1e-9)
 
     def allow(self, q):
-        """`τ ≤ t−m` + 컨텍스트 있음 + 타깃 있음. **철학적 약속이 이 한 줄이다.**"""
+        """`τ ≤ t−m` + 컨텍스트 있음 + 타깃 있음. **철학적 약속이 이 한 줄이다.**
+
+        §5-d가 여기에 자격 둘을 더 얹는다 — 둘 다 **후보 층**이다.
+        봉우리를 사후에 거르면 퇴화 후보가 부풀린 `B` 값이 그대로 남는다.
+
+        - `cmask`: 퇴화 단위 제외 ([M-41])
+        - `m = max(m_units, K)`: `τ > t−K` 제외 (§5-b 결함 ③ 컨텍스트 누설)
+        """
         c = self.cols[None, :]
-        return ((c <= q[:, None] - self.m) & (c >= self.k - 1)
-                & (c + 1 <= self.n - 1))
+        a = ((c <= q[:, None] - self.m) & (c >= self.k - 1)
+             & (c + 1 <= self.n - 1))
+        return a if self.cmask is None else (a & self.cmask[None, :])
 
     def block(self, qnp: np.ndarray, t0: int):
         """한 블록. 반환 `(q, allow, E2, d2_of, Bs, scale)`.
