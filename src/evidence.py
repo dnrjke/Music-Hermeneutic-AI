@@ -139,6 +139,40 @@ def trajectory(curves: dict, times: np.ndarray, bands: list[str]) -> dict:
                                     if len(times) > 1 else None)}
 
 
+MID, HIGH = "120-2000", "2000-20000"
+
+
+def score(entry: dict, z) -> dict:
+    """§4-h 사전 예측 D·E·F 채점 + **사후 보조 진단**.
+
+    D·E·F는 커밋 `70d71da`/`12e54e4`에 고정된 대로만 채점한다.
+
+    **보조 진단은 결과를 본 뒤에 추가한 것이고 판정 기준이 아니다.** F가
+    "순위가 다른가"라는 **이산** 기준이라, 값이 붙어 있으면 잡음으로도 깨지고
+    잡음으로도 성립한다. 그래서 두 양이 실제로 얼마나 겹치는지를 상관으로
+    같이 낸다 — **F를 대체하지 않고 F를 읽는 눈금으로만 쓴다** ([D-21]).
+    """
+    g = entry["group"]
+    a = {k: g[k]["anchor"]["median"] for k in g}
+    p = {k: g[k]["predicted"]["median"] for k in g}
+    ra = sorted(a, key=lambda k: -a[k])
+    rp = sorted(p, key=lambda k: -p[k])
+    out = {"anchor_rank": ra, "predicted_rank": rp,
+           "D_anchor_mid_over_high": bool(a.get(MID, 0) > a.get(HIGH, 0)),
+           "E_predicted_high_under_mid": bool(p.get(HIGH, 1) < p.get(MID, 0)),
+           "F_ranks_differ": bool(ra != rp)}
+    A, B = z["dim_anchor"], z["dim_predicted"]
+    ok = np.isfinite(A).all(1) & np.isfinite(B).all(1)
+    if ok.sum() > 10:
+        A, B = A[ok], B[ok]
+        out["aux_corr_dim"] = float(np.corrcoef(A.mean(0), B.mean(0))[0, 1])
+        out["aux_corr_unit"] = float(np.corrcoef(A.mean(1), B.mean(1))[0, 1])
+        out["aux_note"] = ("사후 보조. 판정 기준이 아니다 — F를 읽는 눈금이다. "
+                           "차원별 상관이 높으면 F의 순위 차이는 값이 붙은 상태의 "
+                           "뒤바뀜이지 두 양이 다른 것을 잰다는 뜻이 아니다")
+    return out
+
+
 def plot(scale: str, lens: str, data: dict, dest: Path) -> None:
     import matplotlib
     matplotlib.use("Agg")
@@ -218,6 +252,7 @@ def main() -> None:
                                "predicted": _q(cur[g]["predicted"])} for g in keys}}
         if args.group == "band":
             entry["trajectory"] = trajectory(cur, t, keys)
+            entry["score"] = score(entry, z)
         doc["track"][tr] = entry
 
         print(f"\n▸ {tr}   ({len(t)} 단위)")
@@ -234,6 +269,14 @@ def main() -> None:
             print(f"   앵커 1위 점유: {sh}")
             print(f"   1위 전환 {tj['n_switches']}회 "
                   f"({tj['switch_rate_per_min']:.1f}회/분)")
+            sc_ = entry["score"]
+            print(f"   예측  D {sc_['D_anchor_mid_over_high']!s:5} · "
+                  f"E {sc_['E_predicted_high_under_mid']!s:5} · "
+                  f"F {sc_['F_ranks_differ']!s:5}"
+                  f"   [보조] 차원별 r {sc_.get('aux_corr_dim', float('nan')):.3f} · "
+                  f"단위별 r {sc_.get('aux_corr_unit', float('nan')):.3f}")
+            print(f"      anchor    {' > '.join(sc_['anchor_rank'])}")
+            print(f"      predicted {' > '.join(sc_['predicted_rank'])}")
 
     if not args.no_plot and args.group == "band":
         plot(args.scale, args.lens, data,
