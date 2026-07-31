@@ -296,7 +296,15 @@ class Engine:
     `σ`로 나눈 좌표에서 재므로 두 거리가 같은 눈금 위에 있다.
     """
 
-    def __init__(self, st: Setup, lenses: list[str], k: int = K_CONTEXT):
+    def __init__(self, st: Setup, lenses: list[str], k: int = K_CONTEXT,
+                 dims: "dict[str, np.ndarray] | None" = None):
+        """`dims`가 있으면 **그 렌즈의 특징 인덱스를 명시로 받는다.**
+
+        `lens_index()`는 접두사로만 매칭하므로 `bandratio:120` 같은 개별 차원이나
+        임의의 차원 집합을 렌즈로 쓸 수 없다. §7-a(자생 렌즈)가 그것을 필요로
+        한다. **`features.LENSES`를 건드리지 않는다** — 거기 넣으면 정본 렌즈
+        집합이 오염되고 [D-13]에 걸린다.
+        """
         import torch
 
         self.st, self.k, self.lenses = st, k, lenses
@@ -309,13 +317,14 @@ class Engine:
                       torch.from_numpy(st.cand_mask).to(self.dev))
         self.Xr = torch.from_numpy(np.ascontiguousarray(s.X)).to(self.dev)
         self.Cr = torch.from_numpy(_context(s.X, k)).to(self.dev)
+        gi = (lambda ln: np.asarray(dims[ln], dtype=int)) if dims else              (lambda ln: lens_index(s.names, ln))
         self.lidx = {
             ln: torch.from_numpy(
-                np.concatenate([lens_index(s.names, ln) + j * self.D for j in range(k)])
+                np.concatenate([gi(ln) + j * self.D for j in range(k)])
             ).to(self.dev)
             for ln in lenses
         }
-        self.ldim = {ln: len(lens_index(s.names, ln)) for ln in lenses}
+        self.ldim = {ln: len(gi(ln)) for ln in lenses}
         self.cols = torch.arange(self.n, device=self.dev)
 
     def stats_at(self, t0: int):
