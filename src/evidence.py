@@ -4,7 +4,7 @@
 특징)으로 접는다. 대역은 그중 한 묶음일 뿐이다.
 
 ```
-anchor[t,d]    = 1 − (Σ_τ w_τ · 컨텍스트거리²_d) / (후보 평균 컨텍스트거리²_d)
+retrieval_proximity[t,d] = 1 − (Σ_τ w_τ · 컨텍스트거리²_d) / (후보 평균 컨텍스트거리²_d)
 predicted[t,d] = 1 − (Σ_τ ρ_τ · 타깃오차²_d)     / (후보 평균 타깃오차²_d)
 ```
 
@@ -14,11 +14,22 @@ predicted[t,d] = 1 − (Σ_τ ρ_τ · 타깃오차²_d)     / (후보 평균 �
 
 | | 관측되는 것 |
 |---|---|
-| `anchor` 높음 | 뽑힌 과거들이 그 차원에서 **유난히 가깝다** |
+| `retrieval_proximity` 높음 | 뽑힌 과거들이 그 차원에서 **유난히 가깝다** |
 | `predicted` 낮음 | 그 차원의 **다음 값을 못 맞혔다** |
 
 **해석 가설(별개 문장으로만)**: 이것이 인간 청취에서 말하는 "골자·리듬감·역할"
 및 "전개·멜로디"와 대응할 가능성이 있다.
+
+## ⚠ `retrieval_proximity`는 §4-k까지 `anchor`(검색 앵커)라고 불렸다 — 이름을 내렸다 ([L-27])
+
+차원을 하나씩 셔플해 검증했더니 **불성립**이었고(예측 I, ρ=+0.182, p=0.106),
+차원 분산을 통제하면 부분상관이 **−0.360**(p=0.001, 4곡 전부)으로 **부호가
+뒤집힌다.** 이 값이 높다는 것은 *"그 좌표가 검색을 떠받친다"*가 아니라
+**"그 좌표가 검색을 가르지 않는다"**에 가깝다.
+
+**계산과 서술은 그대로 유효하다. 바뀐 것은 이름 하나다.**
+§4-h~k의 산출물(`out/evidence_*.json` · `out/anchor_*.json`)은 **옛 이름으로
+기록돼 있다** — 어느 판이 어느 이름으로 나왔는지 섞지 않기 위해 그대로 둔다.
 
 **"알맹이가 mid에 있다"로 승격시키지 않는다.** 이 파일이 낼 수 있는 최대는
 *"mid 대역의 앵커 기여가 가장 크다"*이고, 그 위의 어떤 문장도 해석이다.
@@ -28,7 +39,7 @@ predicted[t,d] = 1 − (Σ_τ ρ_τ · 타깃오차²_d)     / (후보 평균 �
 `evidence`는 **계산된 양**(검색 증거·예측 증거)을 가리키고 `role`은 **의미
 기능**을 가리킨다. 후자는 [D-20]이 금지하는 유형 명명이다. 같은 이유로
 "Structural Stability"·"Local Novelty" 같은 이름을 만들지 않는다 — **게다가
-그 둘은 새 양이 아니다**(각각 거친 스케일의 `anchor`, `predicted`의 여집합).
+그 둘은 새 양이 아니다**(각각 거친 스케일의 `retrieval_proximity`, `predicted`의 여집합).
 
 ## 산출은 **연속 지도**다
 
@@ -95,16 +106,25 @@ def load(scale: str, lens: str) -> dict:
     for p in sorted(CURVES.glob(f"*__{scale}__{lens}.npz")):
         m = _NAME.match(p.name)
         z = np.load(p, allow_pickle=False)
-        if "dim_anchor" not in z:
+        if not any(k in z for k in ("dim_retrieval_proximity",
+                                                    "dim_proximity", "dim_anchor")):
             continue
         out[m["track"]] = z
     return out
 
 
+def _proximity(z):
+    """`dim_retrieval_proximity`. 옛 산출물의 `dim_anchor`도 읽는다 ([L-27] 개명)."""
+    for k in ("dim_retrieval_proximity", "dim_proximity", "dim_anchor"):
+        if k in z:
+            return z[k]
+    raise KeyError("근접도 배열이 없다 — src/predictor.py를 다시 돌린다")
+
+
 def fold(z, gs: dict[str, list[int]]) -> dict:
     """묶음별 연속 곡선. **차원별 평균으로 접는다** — 묶음 크기 차이를 지운다."""
-    a, p = z["dim_anchor"], z["dim_predicted"]
-    return {g: {"anchor": np.nanmean(a[:, idx], axis=1),
+    a, p = _proximity(z), z["dim_predicted"]
+    return {g: {"retrieval_proximity": np.nanmean(a[:, idx], axis=1),
                 "predicted": np.nanmean(p[:, idx], axis=1)}
             for g, idx in gs.items() if idx}
 
@@ -125,7 +145,7 @@ def trajectory(curves: dict, times: np.ndarray, bands: list[str]) -> dict:
     새 양이 아니다. 그리고 **이산 라벨이 아니다** — 곡선(`curves`)이 원본이고
     이건 읽는 법 하나일 뿐이다.
     """
-    M = np.stack([curves[b]["anchor"] for b in bands], axis=1)
+    M = np.stack([curves[b]["retrieval_proximity"] for b in bands], axis=1)
     ok = np.isfinite(M).all(axis=1)
     top = np.full(len(M), -1, dtype=int)
     top[ok] = M[ok].argmax(axis=1)
@@ -153,15 +173,15 @@ def score(entry: dict, z) -> dict:
     같이 낸다 — **F를 대체하지 않고 F를 읽는 눈금으로만 쓴다** ([D-21]).
     """
     g = entry["group"]
-    a = {k: g[k]["anchor"]["median"] for k in g}
+    a = {k: g[k]["retrieval_proximity"]["median"] for k in g}
     p = {k: g[k]["predicted"]["median"] for k in g}
     ra = sorted(a, key=lambda k: -a[k])
     rp = sorted(p, key=lambda k: -p[k])
-    out = {"anchor_rank": ra, "predicted_rank": rp,
-           "D_anchor_mid_over_high": bool(a.get(MID, 0) > a.get(HIGH, 0)),
+    out = {"retrieval_proximity_rank": ra, "predicted_rank": rp,
+           "D_retrieval_proximity_mid_over_high": bool(a.get(MID, 0) > a.get(HIGH, 0)),
            "E_predicted_high_under_mid": bool(p.get(HIGH, 1) < p.get(MID, 0)),
            "F_ranks_differ": bool(ra != rp)}
-    A, B = z["dim_anchor"], z["dim_predicted"]
+    A, B = _proximity(z), z["dim_predicted"]
     ok = np.isfinite(A).all(1) & np.isfinite(B).all(1)
     if ok.sum() > 10:
         A, B = A[ok], B[ok]
@@ -192,8 +212,8 @@ def plot(scale: str, lens: str, data: dict, dest: Path) -> None:
               "2000-20000": "#2980b9", "broadband": "#7f8c8d"}
     for row, tr in zip(axes, tracks):
         cur, t = data[tr]["curves"], data[tr]["times"]
-        for ax, key, title in zip(row, ("anchor", "predicted"),
-                                  ("검색 앵커 (뽑힌 과거가 이 차원에서 가깝다)",
+        for ax, key, title in zip(row, ("retrieval_proximity", "predicted"),
+                                  ("검색 근접도 (뽑힌 과거가 이 차원에서 가깝다)",
                                    "예측 설명력 (이 차원의 다음을 맞혔다)")):
             for g, c in cur.items():
                 ax.plot(t, c[key], lw=0.7, alpha=0.85,
@@ -225,7 +245,7 @@ def main() -> None:
 
     zs = load(args.scale, args.lens)
     if not zs:
-        print(f"out/predictor/*__{args.scale}__{args.lens}.npz 에 dim_anchor가 없다. "
+        print(f"out/predictor/*__{args.scale}__{args.lens}.npz 에 dim_retrieval_proximity가 없다. "
               "src/predictor.py를 다시 돌린다")
         return
 
@@ -248,7 +268,7 @@ def main() -> None:
         keys = [g for g in gs if g in cur]
         entry = {"n_units": int(len(t)),
                  "group": {g: {"n_features": len(gs[g]),
-                               "anchor": _q(cur[g]["anchor"]),
+                               "retrieval_proximity": _q(cur[g]["retrieval_proximity"]),
                                "predicted": _q(cur[g]["predicted"])} for g in keys}}
         if args.group == "band":
             entry["trajectory"] = trajectory(cur, t, keys)
@@ -256,10 +276,10 @@ def main() -> None:
         doc["track"][tr] = entry
 
         print(f"\n▸ {tr}   ({len(t)} 단위)")
-        print(f"   {'묶음':14}{'특징':>4}{'anchor p10/중앙/p90':>26}"
+        print(f"   {'묶음':14}{'특징':>4}{'proximity p10/중앙/p90':>26}"
               f"{'predicted p10/중앙/p90':>28}")
         for g in keys:
-            a, p = entry["group"][g]["anchor"], entry["group"][g]["predicted"]
+            a, p = entry["group"][g]["retrieval_proximity"], entry["group"][g]["predicted"]
             print(f"   {g:14}{entry['group'][g]['n_features']:>4}"
                   f"{a['p10']:9.3f}{a['median']:8.3f}{a['p90']:9.3f}"
                   f"{p['p10']:11.3f}{p['median']:8.3f}{p['p90']:9.3f}")
@@ -270,12 +290,12 @@ def main() -> None:
             print(f"   1위 전환 {tj['n_switches']}회 "
                   f"({tj['switch_rate_per_min']:.1f}회/분)")
             sc_ = entry["score"]
-            print(f"   예측  D {sc_['D_anchor_mid_over_high']!s:5} · "
+            print(f"   예측  D {sc_['D_retrieval_proximity_mid_over_high']!s:5} · "
                   f"E {sc_['E_predicted_high_under_mid']!s:5} · "
                   f"F {sc_['F_ranks_differ']!s:5}"
                   f"   [보조] 차원별 r {sc_.get('aux_corr_dim', float('nan')):.3f} · "
                   f"단위별 r {sc_.get('aux_corr_unit', float('nan')):.3f}")
-            print(f"      anchor    {' > '.join(sc_['anchor_rank'])}")
+            print(f"      근접도    {' > '.join(sc_['retrieval_proximity_rank'])}")
             print(f"      predicted {' > '.join(sc_['predicted_rank'])}")
 
     if not args.no_plot and args.group == "band":

@@ -1,4 +1,4 @@
-"""§4-h 예측 G — **대역을 지우면 모델이 자기를 잃어버리는가.**
+"""§4-h·i·j 의존성 검사 — **무엇을 지우면 모델이 자기를 잃어버리는가.**
 
 대역 제거본으로 예측기를 다시 돌려 `w_τ`가 **원본과 같은 과거**를 가리키는지
 본다. 겹침이 크게 떨어지는 대역이 **검색 앵커를 나르는 대역**이다.
@@ -114,7 +114,7 @@ def run_on(series_map: dict, scale: str, lenses: list[str]) -> dict:
 
 
 def score_h(doc: dict, scale: str, lens: str) -> dict:
-    """§4-j 예측 H — `anchor_perturbed`가 효율을 예측하는가.
+    """§4-j 예측 H — `prox_perturbed`가 효율을 예측하는가.
 
     **트랙을 블록으로 묶는다.** 각 트랙 안에서 두 양을 순위로 바꾸고 그 순위를
     풀링해 Spearman을 낸다. 안 묶고 풀링하면 트랙 간 효과("긴 곡/짧은 곡")가
@@ -132,9 +132,12 @@ def score_h(doc: dict, scale: str, lens: str) -> dict:
         if not z.exists():
             continue
         zz = np.load(z, allow_pickle=False)
-        if "dim_anchor" not in zz:
+        if not any(k in zz for k in ("dim_retrieval_proximity", "dim_proximity",
+                                     "dim_anchor")):
             continue
-        anc = np.nanmean(zz["dim_anchor"], axis=0)          # 차원별 앵커 (시간 평균)
+        key = next((k for k in ("dim_retrieval_proximity", "dim_proximity",
+                                "dim_anchor") if k in zz), None)
+        anc = np.nanmean(zz[key], axis=0)            # 차원별 검색 근접도 (시간 평균)
         floor = (rows.get(CONTROL) or {}).get("dfeat", 0.0)
         px, py, keys = [], [], []
         for tname, r in rows.items():
@@ -145,14 +148,14 @@ def score_h(doc: dict, scale: str, lens: str) -> dict:
             if tot <= floor or tot <= 0:
                 excluded.append(f"{tr}|{tname}")
                 continue
-            px.append(float((d * anc[:len(d)]).sum() / tot))   # anchor_perturbed
+            px.append(float((d * anc[:len(d)]).sum() / tot))   # prox_perturbed
             py.append((1.0 - r["overlap_binned"]["p50"]) / tot)  # 효율
             keys.append(tname)
         if len(px) < 3:
             continue
         rho, p = spearmanr(px, py)
         per[tr] = {"n": len(px), "rho": float(rho), "p": float(p), "probes": keys,
-                   "anchor_perturbed": px, "efficiency": py}
+                   "prox_perturbed": px, "efficiency": py}
         xs.extend(rankdata(px).tolist())
         ys.extend(rankdata(py).tolist())
 
@@ -172,7 +175,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
 
-    ap = argparse.ArgumentParser(description="§4-h 예측 G — 앵커 붕괴 검사")
+    ap = argparse.ArgumentParser(description="§4-h·i·j 의존성 검사 ([M-39])")
     ap.add_argument("--track")
     ap.add_argument("--scale", default="frame")
     ap.add_argument("--lens", default=pred.REFERENCE_LENS)
@@ -180,7 +183,7 @@ def main() -> None:
     ap.add_argument("--matched", action="store_true",
                     help="§4-i — ΔLUFS를 맞춘 대역으로. 예측 G′")
     ap.add_argument("--all", action="store_true",
-                    help="§4-j — 전 조작 + Δfeat·효율·anchor_perturbed. 예측 H")
+                    help="§4-j — 전 조작 + Δfeat·효율·prox_perturbed. 예측 H")
     ap.add_argument("--json", default="anchor_test.json")
     args = ap.parse_args()
 
@@ -303,7 +306,7 @@ def main() -> None:
     if args.all:
         doc["H"] = score_h(doc, args.scale, args.lens)
         h = doc["H"]
-        print("\n━━ 예측 H — anchor가 높은 좌표를 움직이면 효율이 높은가")
+        print("\n━━ 예측 H — 검색 근접도가 높은 좌표를 움직이면 효율이 높은가")
         print(f"   {'트랙':24}{'n':>3}{'Spearman ρ':>12}   (보조. 판정에 안 씀)")
         for tr, v in h["per_track"].items():
             print(f"   {tr[:22]:24}{v['n']:3d}{v['rho']:12.3f}")

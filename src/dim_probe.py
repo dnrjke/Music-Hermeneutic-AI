@@ -36,9 +36,9 @@
 
 ## 예측 I — 순환이 아니다
 
-**`anchor_d`가 높은 차원을 셔플할수록 교란이 크다.**
+**`retrieval_proximity_d`가 높은 차원을 셔플할수록 교란이 크다.**
 
-`anchor_d`가 높은 이유는 둘일 수 있고, 셔플이 그 둘을 가른다:
+`retrieval_proximity_d`가 높은 이유는 둘일 수 있고, 셔플이 그 둘을 가른다:
 
 ```
 (a) 뽑힌 과거들이 그 차원에서 **선택적으로** 가깝다  → 셔플하면 크게 무너진다
@@ -46,12 +46,12 @@
 ```
 
 그래서 **차원 분산과의 상관을 보조로 같이 낸다** — 분산이 교란량을 더 잘
-예측하면 `anchor`는 분산의 대리 지표일 뿐이다.
+예측하면 `retrieval_proximity`는 분산의 대리 지표일 뿐이다.
 
 ## 답하지 못하는 것 ([D-19])
 
 **"어느 대역이 음악적으로 중요한가"에는 답하지 못한다.** 셔플된 특징 벡터에
-대응하는 오디오가 없다. 답하는 것은 **"`anchor`가 검색 민감도를 가리키는가"**
+대응하는 오디오가 없다. 답하는 것은 **"`retrieval_proximity`가 검색 민감도를 가리키는가"**
 하나이고, §4-h~j의 질문은 **여전히 판정 불가로 남는다.**
 
 사용:
@@ -80,6 +80,14 @@ CURVES = OUT / "predictor"
 SEED = 20260731
 
 
+def _prox(z):
+    """`dim_retrieval_proximity`. 옛 산출물의 `dim_anchor`도 읽는다 ([L-27] 개명)."""
+    for k in ("dim_retrieval_proximity", "dim_proximity", "dim_anchor"):
+        if k in z:
+            return z[k]
+    return None
+
+
 def shuffled(s: "mr.ScaleSeries", d: int, rng) -> "mr.ScaleSeries":
     """차원 `d`의 시간 순서만 깬 사본. **다중집합이 보존되므로 표준화가 안 바뀐다.**"""
     X = s.X.copy()
@@ -106,15 +114,24 @@ def topk_of(series: "mr.ScaleSeries", lens: str, params: dict | None):
         cal = pred.calibrate(eng)
         params = {lens: cal["lens"][lens]}
     r = pred.run(eng, params, keep_topk=True)
-    return {"topk_idx": r["topk"][lens]["idx"], "topk_w": r["topk"][lens]["w"],
-            "m_units": np.int32(series.m_units)}, params
+    out = {"topk_idx": r["topk"][lens]["idx"], "topk_w": r["topk"][lens]["w"],
+            "m_units": np.int32(series.m_units)}
+    # 차원 수만큼(20회) Engine을 새로 만드므로 GPU 텐서를 명시적으로 놓아 준다.
+    # 안 하면 캐싱 할당자가 못 돌려주고 실제로 CUDA OOM이 났다
+    import gc
+    import torch
+    del eng, r
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return out, params
 
 
 def score_i(doc: dict) -> dict:
     """예측 I 채점 — **트랙을 블록으로 묶은 풀링 Spearman.** 규칙은 `a3ec7ea`에 고정."""
     from scipy.stats import rankdata, spearmanr
 
-    keys = ("anchor", "predicted", "variance")
+    keys = ("retrieval_proximity", "predicted", "variance")
     xs = {k: [] for k in keys}
     ys: list[float] = []
     per = {}
@@ -138,10 +155,10 @@ def score_i(doc: dict) -> dict:
         if len(xs[k]) == len(ys) and len(ys) >= 5:
             rho, p = spearmanr(xs[k], ys)
             out[k] = {"rho": float(rho), "p": float(p)}
-    a = out.get("anchor", {})
+    a = out.get("retrieval_proximity", {})
     out["verdict"] = ("성립" if a.get("rho", 0) > 0 and a.get("p", 1) < 0.05
                       else "불성립")
-    out["rule"] = ("주 판정은 anchor. 트랙 내 순위로 바꾼 뒤 풀링 Spearman. "
+    out["rule"] = ("주 판정은 retrieval_proximity. 트랙 내 순위로 바꾼 뒤 풀링 Spearman. "
                    "ρ>0 & p<0.05면 성립. 커밋 a3ec7ea에 고정. "
                    "predicted·variance는 보조이고 판정에 안 쓴다")
     return out
@@ -160,7 +177,7 @@ def main() -> None:
     args = ap.parse_args()
 
     reg, _ = ann_mod.registered(ROOT / "Docs" / "annotations")
-    print("⚠ 이 검사는 **`anchor`가 검색 민감도를 가리키는가**에만 답한다 ([D-19]).")
+    print("⚠ 이 검사는 **`retrieval_proximity`가 검색 민감도를 가리키는가**에만 답한다 ([D-19]).")
     print("   \"어느 대역이 음악적으로 중요한가\"는 여전히 판정 불가다 —")
     print("   셔플된 특징 벡터에 대응하는 오디오가 없다\n")
 
@@ -182,8 +199,7 @@ def main() -> None:
 
         z = CURVES / f"{p.stem}__{args.scale}__{args.lens}.npz"
         zz = np.load(z, allow_pickle=False) if z.exists() else None
-        anc = (np.nanmean(zz["dim_anchor"], axis=0) if zz is not None
-               and "dim_anchor" in zz else np.full(s.X.shape[1], np.nan))
+        anc = (np.nanmean(_prox(zz), axis=0) if zz is not None and _prox(zz) is not None else np.full(s.X.shape[1], np.nan))
         prd = (np.nanmean(zz["dim_predicted"], axis=0) if zz is not None
                and "dim_predicted" in zz else np.full(s.X.shape[1], np.nan))
         # 차원의 표준화 분산 — (b) 기전의 직접 검사
@@ -208,12 +224,12 @@ def main() -> None:
 
         doc["track"][p.stem] = {
             "names": list(s.names), "disruption": dis,
-            "anchor": anc.tolist(), "predicted": prd.tolist(),
+            "retrieval_proximity": anc.tolist(), "predicted": prd.tolist(),
             "variance": var.tolist(), "n_units": int(s.n)}
 
         order = np.argsort(-np.asarray(dis, dtype=float))
         print(f"▸ {p.name}   ({args.scale}, {args.lens}, {s.n} 단위)")
-        print(f"   {'차원':16}{'교란':>8}{'anchor':>9}{'predicted':>11}{'분산':>8}")
+        print(f"   {'차원':16}{'교란':>8}{'근접도':>9}{'predicted':>11}{'분산':>8}")
         for i in order[:6]:
             print(f"   {s.names[i]:16}{dis[i]:8.3f}{anc[i]:9.3f}{prd[i]:11.3f}"
                   f"{var[i]:8.3f}")
@@ -225,12 +241,12 @@ def main() -> None:
 
     doc["I"] = score_i(doc)
     h = doc["I"]
-    print("━━ 예측 I — anchor가 높은 차원을 셔플할수록 교란이 큰가")
-    print(f"   {'트랙':24}{'ρ(anchor)':>11}{'ρ(predicted)':>14}{'ρ(분산)':>10}")
+    print("━━ 예측 I — 검색 근접도가 높은 차원을 셔플할수록 교란이 큰가")
+    print(f"   {'트랙':24}{'ρ(근접도)':>11}{'ρ(predicted)':>14}{'ρ(분산)':>10}")
     for tr, v in h["per_track"].items():
-        print(f"   {tr[:22]:24}{v['anchor']['rho']:11.3f}"
+        print(f"   {tr[:22]:24}{v['retrieval_proximity']['rho']:11.3f}"
               f"{v['predicted']['rho']:14.3f}{v['variance']['rho']:10.3f}")
-    for k, lab in (("anchor", "**주 판정** anchor"), ("predicted", "보조 predicted"),
+    for k, lab in (("retrieval_proximity", "**주 판정** 검색 근접도"), ("predicted", "보조 predicted"),
                    ("variance", "보조 분산")):
         if k in h:
             print(f"   {lab:24} n={h['n']}  ρ={h[k]['rho']:+.3f}  p={h[k]['p']:.4f}")

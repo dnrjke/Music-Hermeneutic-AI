@@ -22,7 +22,9 @@
 | **§4-f** 렌즈 인증 | **넷 중 둘** | `L_space`·`L_spectral` 인증 · `L_timbre` 미인증 · `L_rhythm` 판정 불가([D-23] [M-38]) |
 | **§4-g** `L_rhythm` 정합 | **작동, 기준 미달** | 대역별 온셋 3종 추가. 탐침이 잡음의 52~162배로 살아났고 인증은 4곡 중 1곡 |
 | **§4-h** 대역별 증거 분해 | **D·E·G 빗나감** | 차원별 `anchor`/`predicted`. G는 **교란**으로 판정([L-24]) |
-| **§4-i** ΔLUFS 매칭 통제 | **G′ 불성립** | 통제가 **반대 방향 교란**을 만들었다([L-25]). 해결책은 [M-40] — 감쇠 깊이로 맞춘다 |
+| **§4-i** ΔLUFS 매칭 통제 | **G′ 불성립** | 통제가 **반대 방향 교란**을 만들었다([L-25]). 해결책은 [M-40] |
+| **§4-j·k** 특징 공간 · 차원 셔플 | **H·I 불성립** | 다섯 판 전부 "얼마나"가 "어느 방향"을 지배했다 |
+| **§4-l** 개명 | **완료** | `anchor` → **`retrieval_proximity`** ([L-27]). 인증 실패로 이름을 내렸다 |
 
 **다음은 (c) 층 — V1 교란과 A/B 클립.** 곡선과 `w_τ`가 다 있고 교란 방식은 [M-31]로 잠겨 있다. 내부 산문 문서를 추가하지 말 것: 다음 산출물은 코드다([D-02]).
 
@@ -49,7 +51,8 @@ src/                          annotation.py · measure_loudness.py
                               features.py · multirate.py (§3)
                               predictor.py (§4) · predictor_score.py (§4 점검)
                               lens_diagnosis.py (§4-e) · lens_validation.py (§4-f)
-                              evidence.py · anchor_test.py (§4-h)
+                              evidence.py · dependency_test.py (§4-h~j)
+                              dim_probe.py (§4-k)
 audio/  out/                  gitignore
 ```
 

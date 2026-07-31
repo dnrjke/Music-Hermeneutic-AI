@@ -512,7 +512,7 @@ def run(eng: Engine, params: dict[str, dict], keep_topk: bool = True) -> dict:
                  "w": np.zeros((len(qall), kk), dtype=np.float32)}
             for ln in eng.lenses} if keep_topk else {}
     # §4-h 차원별 증거 분해. (질의, D) 두 장 — 프레임 스케일에서 4 MB씩이다
-    ev = {ln: {"anchor": np.full((len(qall), D), np.nan, dtype=np.float32),
+    ev = {ln: {"retrieval_proximity": np.full((len(qall), D), np.nan, dtype=np.float32),
                "predicted": np.full((len(qall), D), np.nan, dtype=np.float32)}
           for ln in eng.lenses}
     prev = {ln: None for ln in eng.lenses}     # (마지막 질의 인덱스, 전체 w 행)
@@ -586,7 +586,7 @@ def run(eng: Engine, params: dict[str, dict], keep_topk: bool = True) -> dict:
             rho = (rho - torch.logsumexp(rho, dim=1, keepdim=True)).exp()
             a_, p_ = _evidence(tgt, Cq, allow, nel, w, rho, Tc, Tc2, Cs, Cs2,
                                eng.k, D)
-            ev[ln]["anchor"][sl] = a_.float().cpu().numpy()
+            ev[ln]["retrieval_proximity"][sl] = a_.float().cpu().numpy()
             ev[ln]["predicted"][sl] = p_.float().cpu().numpy()
 
             del logw, w, S, Hw, mu, tw, ti, twn, lw_ok, rho, a_, p_
@@ -615,17 +615,26 @@ def _weighted_sq(a, P, Bm, Bm2):
 
 
 def _evidence(a_tgt, Cq, allow, nel, w, rho, Tc, Tc2, Cs, Cs2, k, D):
-    """§4-h — 차원별 **검색 앵커**와 **예측 설명력**. 둘 다 무차원, 상한 1.
+    """§4-h — 차원별 **검색 근접도**와 **예측 설명력**. 둘 다 무차원, 상한 1.
 
     ```
-    anchor[d]    = 1 − (Σ_τ w_τ · 컨텍스트거리²_d) / (후보 평균 컨텍스트거리²_d)
+    proximity[d] = 1 − (Σ_τ w_τ · 컨텍스트거리²_d) / (후보 평균 컨텍스트거리²_d)
     predicted[d] = 1 − (Σ_τ ρ_τ · 타깃오차²_d)     / (후보 평균 타깃오차²_d)
     ```
 
-    **관측 문장은 여기까지다** ([D-24]) — `anchor`가 높다는 것은 "뽑힌 과거들이
-    그 차원에서 유난히 가깝다"이고, `predicted`가 낮다는 것은 "그 차원의 다음
-    값을 못 맞혔다"이다. 인간 청취의 골자/전개 개념과의 대응은 **해석 가설**로만
-    붙이고 이 함수는 그것에 관여하지 않는다.
+    ## ⚠ 이 양은 처음에 `anchor`(검색 앵커)라고 불렸다. **이름을 내렸다** ([L-27])
+
+    §4-k에서 차원을 하나씩 셔플해 검증했고 **불성립**이었다(예측 I, ρ=+0.182,
+    p=0.106). 그리고 차원 분산을 통제하면 부분상관이 **−0.360**(p=0.001, 4곡
+    전부 음수)으로 **부호가 뒤집힌다.** 즉 이 값이 높다는 것은 *"그 좌표가
+    검색을 떠받친다"*가 아니라 **"그 좌표가 검색을 가르지 않는다"**에 가깝다.
+
+    **계산과 서술은 그대로 유효하다** — 바뀐 것은 이름 하나다. `anchor`는
+    "떠받친다"를 함의했고 그건 인증에 실패했다([D-23]: 이름은 인증으로 얻는다).
+
+    **관측 문장은 여기까지다** ([D-24]) — `retrieval_proximity`가 높다는 것은 "뽑힌
+    과거들이 그 차원에서 유난히 가깝다"이고, `predicted`가 낮다는 것은 "그
+    차원의 다음 값을 못 맞혔다"이다.
 
     `ρ_τ ∝ w_τ · N(x_{t+1}; x_{τ+1}, σ²I)`는 **관측을 본 뒤의** 성분 사후분포다.
     `w_τ`(사전)와 다르다 — 앵커는 사전으로, 설명력은 사후로 재는 것이 요점이다.
@@ -787,8 +796,9 @@ def save_npz(track: str, scale: str, lens: str, s: "mr.ScaleSeries",
         payload["topk_idx"] = r["topk"][lens]["idx"]
         payload["topk_w"] = r["topk"][lens]["w"].astype(np.float16)
     if r.get("evidence"):
-        # §4-h. 차원별 검색 앵커 / 예측 설명력. **관측이지 해석이 아니다** ([D-24])
-        payload["dim_anchor"] = r["evidence"][lens]["anchor"]
+        # §4-h. 차원별 검색 근접도 / 예측 설명력. **관측이지 해석이 아니다** ([D-24])
+        # 이 양은 §4-k까지 `anchor`로 불렸다. 인증 실패로 이름을 내렸다 ([L-27]).
+        payload["dim_retrieval_proximity"] = r["evidence"][lens]["retrieval_proximity"]
         payload["dim_predicted"] = r["evidence"][lens]["predicted"]
     np.savez_compressed(dest, **payload)
     return dest
