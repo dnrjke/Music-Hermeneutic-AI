@@ -1,4 +1,28 @@
-"""§10-h — **`out/*.json`의 경계 전수 대조.** 선언은 HANDOFF §22에 잠겨 있다.
+"""⚠ **이 도구는 결함이 확인됐다. 고치기 전에 쓰지 마라** (§10-i, 2026-08-01).
+
+§10-h — **`out/*.json`의 경계 전수 대조.** 선언은 HANDOFF §22에 잠겨 있다.
+
+## ⚠ 무엇이 고장났나 — **먼저 읽는다**
+
+선언이 *"어느 형제가 「그」 관측인지 고르지 않는다"*(사후 선택 회피)로 짝을
+**규칙 생성**했고, *"무의미한 쌍은 위반도 안 낼 것"*이라고 적었다. **그 가정에
+근거가 없었다** ([L-50]):
+
+    ceiling_occupancy 0.207  vs  duration_s 634.76      단위가 다르다
+    chance 0.2               vs  median_step 0.31       비율 vs 초
+    floor 0.311              vs  seg 0                  seg는 **인덱스**다
+
+**수치 크기가 다르면 무의미한 쌍은 반드시 위반을 낸다.** 위반 499건이 거의 전부
+그것이었고 본 예측이 5.08%로 죽었는데 **죽음의 내용을 못 적었다.**
+
+**고치려면 짝을 이름 사전으로 선언에 박아야 하고, 그건 새 선언이다** ([D-13]).
+그 전까지 이 도구의 출력은 **읽으면 안 된다** — `--broken-ok` 없이는 안 돈다.
+
+`out/bounds_audit.json`은 그 결함 상태의 산출물이다(gitignore라 리포에는 없다).
+**§10-i 채점 수치는 `Docs/Archive/handoff/HANDOFF_2026-08-01_§10완결.md`에 있다.**
+
+---
+
 
 ## 왜
 
@@ -144,8 +168,22 @@ def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="§10-h out/*.json 경계 전수 대조")
     ap.add_argument("--json", default="bounds_audit.json")
+    ap.add_argument("--broken-ok", action="store_true",
+                    help="결함을 알고도 돌린다 (§10-i · [L-50]). "
+                         "출력을 판정에 쓰지 말 것")
     args = ap.parse_args()
 
+    if not args.broken_ok:
+        print("⚠ **이 도구는 결함이 확인됐다** (§10-i, 2026-08-01 · [L-50])\n")
+        print("   짝을 규칙으로 생성해 **무의미한 쌍**이 위반을 만든다 —")
+        print("   `ceiling_occupancy 0.207 vs duration_s 634.76` 같은 것들이고,")
+        print("   §10-i의 위반 499건이 거의 전부 그것이었다.\n")
+        print("   고치려면 **짝을 이름 사전으로 선언에 박아야 하고 새 선언이다** ([D-13]).")
+        print("   그 전까지 이 출력은 **판정에 쓰면 안 된다.**\n")
+        print("   그래도 돌리려면: python src/bounds_audit.py --broken-ok")
+        return
+
+    print("⚠ **결함을 알고 도는 중이다.** 출력을 판정에 쓰지 말 것 ([L-50])\n")
     print("§10-h — out/*.json 경계 전수 대조. 선언은 HANDOFF §22\n")
     print("⚠ 이론 경계(넘으면 파탄)와 대조 바닥(넘는 것이 신호)을 **갈라서** 본다")
     print("⚠ 어느 형제가 「그」 관측인지 **안 고른다** — 전부 대조하고 위반만 낸다")
