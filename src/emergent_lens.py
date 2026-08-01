@@ -229,10 +229,29 @@ def main() -> None:
     for c, g in enumerate(groups):
         print(f"   G{c+1} ({len(g)}차원)  {', '.join(names[i] for i in g)}")
 
-    # ── W·X — 자격과 바닥
-    s0 = mr.build_track(next(iter(mr.target_paths(None))), device=args.device,
-                        scales=[SCALE]).get(SCALE)
+    # ── Y — ARI(자료 군집, 손 렌즈). **보고만 한다. 판정에 안 쓴다**
     hand = ["L_rhythm", "L_timbre", "L_spectral", "L_space"]
+    hand_lab = np.full(len(names), -1, dtype=int)
+    for c, h in enumerate(hand):
+        hand_lab[pred.lens_index(list(names), h)] = c
+    from sklearn.metrics import adjusted_rand_score
+    doc["Y"] = {"ari": float(adjusted_rand_score(hand_lab, lab)),
+                "hand_sizes": [int((hand_lab == c).sum()) for c in range(len(hand))],
+                "emergent_sizes": [len(g) for g in groups],
+                "note": "보고만 한다 — 판정에 안 쓴다"}
+    print(f"\n━━ Y (보고만) — ARI(자생, 손) = {doc['Y']['ari']:+.4f}")
+
+    # ── `k` 스윕 — [M-28] 패턴. **흔들어 보고만 하고 고르지 않는다**
+    doc["k_sweep"] = {}
+    for kk in K_SWEEP:
+        lk = cluster(Mbar, kk)
+        doc["k_sweep"][str(kk)] = {
+            f"G{c+1}": [names[i] for i in np.flatnonzero(lk == c)] for c in range(kk)}
+    doc["k_sweep_note"] = "흔들어 보고만 한다 — 선언값 k=4를 안 바꾼다"
+    print(f"━━ k 스윕 (보고만) — 군집 크기 " + " · ".join(
+        f"k={kk}: {[len(v) for v in doc['k_sweep'][str(kk)].values()]}" for kk in K_SWEEP))
+
+    # ── W·X — 자격과 바닥
     per_track = {}
     for p in mr.target_paths(None):
         s = mr.build_track(p, device=args.device, scales=[SCALE]).get(SCALE)
