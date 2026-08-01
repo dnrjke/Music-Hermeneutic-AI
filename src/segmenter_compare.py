@@ -63,11 +63,16 @@ N_RANDOM = 200
 SEED = 20260801
 
 
-def change_curve(z: np.ndarray, fps: float) -> np.ndarray:
-    """`|중앙(뒤 1.5 s) − 중앙(앞 1.5 s)|`를 **전 프레임에서**.
+def change_curve_signed(z: np.ndarray, fps: float) -> np.ndarray:
+    """`중앙(뒤 1.5 s) − 중앙(앞 1.5 s)`. **절댓값을 씌우기 직전의 값**이다.
 
-    §8-c/d/e가 사건 시각 하나에서 재던 것과 **같은 정의**를 곡선으로 편 것이다.
-    이동 중앙값 두 개로 만든다 — 프레임마다 다시 정렬하면 5만 프레임에서 못 쓴다.
+    §10-a가 이 부호를 쓴다 — 응답자 요구(*"소리가 등장하는 것과 퇴장하는 경우를
+    구분"*)와 §8-f의 AK가 남긴 자리. **크기는 `change_curve`와 비트 단위로 같다**
+    (`change_curve`가 이 함수의 절댓값이다).
+
+    ⚠ **축 하나의 부호에 「등장/퇴장」의 뜻이 붙지 않는다.** `centroid`가 오른 것이
+    등장인지 퇴장인지는 축마다 다르고 우리는 모른다 — AK가 그것 때문에 죽었다.
+    §10-a는 축 극성을 안 쓰고 **벡터 방향만** 쓴다.
     """
     from scipy.ndimage import median_filter
 
@@ -75,7 +80,16 @@ def change_curve(z: np.ndarray, fps: float) -> np.ndarray:
     W += 1 - (W % 2)                       # 홀수로 — origin 대칭을 위해
     before = median_filter(z, size=W, origin=W // 2, mode="nearest")
     after = median_filter(z, size=W, origin=-(W // 2), mode="nearest")
-    return np.abs(after - before)
+    return after - before
+
+
+def change_curve(z: np.ndarray, fps: float) -> np.ndarray:
+    """`|중앙(뒤 1.5 s) − 중앙(앞 1.5 s)|`를 **전 프레임에서**.
+
+    §8-c/d/e가 사건 시각 하나에서 재던 것과 **같은 정의**를 곡선으로 편 것이다.
+    이동 중앙값 두 개로 만든다 — 프레임마다 다시 정렬하면 5만 프레임에서 못 쓴다.
+    """
+    return np.abs(change_curve_signed(z, fps))
 
 
 def top_boundaries(curve: np.ndarray, times: np.ndarray, min_gap_s: float,
