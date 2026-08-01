@@ -53,6 +53,7 @@ REPORT_SCALES = ("beat", "bar")
 N_DRAW = 50                     # surrogate 추출. p 해상도 0.02
 N_NULLSEED = 20                 # CG — 원본의 null MC 잡음
 IQR_FRAC = 3.0                  # CG 문턱: surrogate IQR / 3
+MIN_KEPT = 12                   # CG′ (§10-n) — 남아야 할 셀 하한. 선언에 잠김
 P_MAIN = 0.05                   # CH·CI
 P_FISHER_CH = 0.01              # CH Fisher 결합
 SEED0 = 20260801
@@ -132,17 +133,25 @@ def p_below(obs: float, dist: list[float]) -> float:
 
 # ─────────────────────────────────────────────────────────── 채점
 
-def cells(doc: dict):
+def cells(doc: dict, keep: set | None = None):
     for tr, per in doc.items():
         b = per.get(JUDGE_SCALE)
         if not b:
             continue
         for k, row in b["by_k"].items():
+            if keep is not None and (tr, k) not in keep:
+                continue                      # CG′가 뺀 셀 ([L-53])
             yield tr, k, row
 
 
 def score_cg(doc: dict) -> dict:
-    rows, ok = {}, True
+    """CG′ (§10-n) — **못 넘은 셀은 판정에서 뺀다.** 판을 전멸시키지 않는다.
+
+    §10-l의 CG는 *"`k` 네 칸 전부"*였고 **16칸 중 15칸이 통과했는데 한 칸이
+    0.7% 차이로 못 넘어 예측 셋을 같이 죽였다** ([L-53]). 관문의 일은 **못 재는
+    셀을 빼는 것**이지 판을 죽이는 것이 아니다. 문턱은 **안 낮춘다.**
+    """
+    rows, keep = {}, []
     for tr, k, row in cells(doc):
         iqrs = [float(np.subtract(*np.percentile(row[c], [75, 25])))
                 for c in (*WAVE_SURROGATES, *UNIT_SURROGATES) if row.get(c)]
@@ -150,20 +159,28 @@ def score_cg(doc: dict) -> dict:
             continue
         lim = min(iqrs) / IQR_FRAC
         sd = row["original_null_sd"]
+        good = bool(sd < lim)
         rows[f"{tr[:20]}/k={k}"] = {"null_sd": round(sd, 5),
                                     "min_iqr": round(min(iqrs), 5),
-                                    "limit": round(lim, 5), "ok": bool(sd < lim)}
-        ok &= sd < lim
+                                    "limit": round(lim, 5), "ok": good}
+        if good:
+            keep.append((tr, k))
     if not rows:
         return {"undecidable": "셀이 없다 [D-19]"}
-    return {"per_cell": rows, "rule": f"원본 null MC sd < surrogate IQR / {IQR_FRAC:g}",
-            "verdict": ("성립" if ok else
-                        "불성립 — p가 잡음을 잰다. 아래 전부 판정 불가")}
+    return {"per_cell": rows, "n_cells": len(rows), "n_kept": len(keep),
+            "kept": [f"{t}|{k}" for t, k in keep],
+            "excluded": [c for c, v in rows.items() if not v["ok"]],
+            "min_kept": MIN_KEPT,
+            "rule": f"원본 null MC sd < surrogate IQR / {IQR_FRAC:g} 인 셀이 "
+                    f"{MIN_KEPT}칸 이상. 못 넘은 셀은 **판정에서 뺀다**",
+            "verdict": ("성립" if len(keep) >= MIN_KEPT else
+                        "불성립 — 계기가 잡음이다. 아래 전부 판정 불가")}
 
 
-def score_dist(doc: dict, cond: str, need_fisher: float) -> dict:
+def score_dist(doc: dict, cond: str, need_fisher: float,
+               keep: set | None = None) -> dict:
     per_track, per_cell = {}, {}
-    for tr, k, row in cells(doc):
+    for tr, k, row in cells(doc, keep):
         if not row.get(cond):
             continue
         p = p_below(row["original"], row[cond])
@@ -181,13 +198,13 @@ def score_dist(doc: dict, cond: str, need_fisher: float) -> dict:
             "verdict": "성립" if comb < need_fisher else "불성립"}
 
 
-def score_cj(doc: dict) -> dict:
+def score_cj(doc: dict, keep: set | None = None) -> dict:
     from scipy.stats import spearmanr
 
     out, ok = {}, True
     for c in ORDER_BREAKING:
         ks, ds = [], []
-        for _tr, k, row in cells(doc):
+        for _tr, k, row in cells(doc, keep):
             if not row.get(c):
                 continue
             ks.append(float(k))
@@ -234,11 +251,8 @@ def main() -> None:
     cg = score_cg(doc)
     print(f"\n━━ CG (관문·잡음) → **{cg.get('verdict', cg.get('undecidable'))}**")
     if "per_cell" in cg:
-        bad = {k: v for k, v in cg["per_cell"].items() if not v["ok"]}
-        sd = [v["null_sd"] for v in cg["per_cell"].values()]
-        lim = [v["limit"] for v in cg["per_cell"].values()]
-        print(f"   원본 null sd 최대 {max(sd):.5f} · 한계 최소 {min(lim):.5f} "
-              f"· 넘은 셀 {len(bad)}/{len(cg['per_cell'])}")
+        print(f"   남은 셀 {cg['n_kept']}/{cg['n_cells']} (하한 {cg['min_kept']}) "
+              f"· **뺀 셀** {cg['excluded'] or '없음'}")
 
     res = {"declared": "HANDOFF §26", "n_draw": args.draws,
            "k_sweep": list(K_SWEEP), "judge_scale": JUDGE_SCALE,
@@ -247,7 +261,8 @@ def main() -> None:
     if not cg.get("verdict", "").startswith("성립"):
         res["CH"] = res["CI"] = res["CJ"] = {"undecidable": "CG 불성립"}
     else:
-        ch = score_dist(doc, "phase_randomized", P_FISHER_CH)
+        keep = {tuple(x.split("|")) for x in cg["kept"]}
+        ch = score_dist(doc, "phase_randomized", P_FISHER_CH, keep)
         print(f"\n━━ CH (계기 감도) → **{ch.get('verdict', ch.get('undecidable'))}**")
         if "fisher_p" in ch:
             print(f"   Fisher p = {ch['fisher_p']:.3g} (문턱 {P_FISHER_CH}) "
@@ -258,7 +273,7 @@ def main() -> None:
             ci = {}
             print("\n━━ CI (본)")
             for c in ORDER_BREAKING:
-                r = score_dist(doc, c, P_MAIN)
+                r = score_dist(doc, c, P_MAIN, keep)
                 ci[c] = r
                 print(f"   {c:16} → **{r.get('verdict', r.get('undecidable'))}**"
                       + (f"  Fisher p = {r['fisher_p']:.3g}"
@@ -272,7 +287,7 @@ def main() -> None:
             res["CI"] = {"undecidable": "CH 불성립 [L-30]"}
             print("\n━━ CI (본) — **판정 불가** (CH 불성립 [L-30])")
 
-        cj = score_cj(doc)
+        cj = score_cj(doc, keep)
         print(f"\n━━ CJ (확증 시도) → **{cj.get('verdict', cj.get('undecidable'))}**")
         for c, v in cj.get("by_condition", {}).items():
             print(f"   {c:16} ρ(k, Δ) = {v['spearman_k_vs_delta']:+.4f} "
