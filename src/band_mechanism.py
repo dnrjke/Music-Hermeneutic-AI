@@ -188,6 +188,116 @@ def power_test(tracks: dict, dim: str, rng) -> dict:
             "has_power": bool(p < 0.05)}
 
 
+# ─────────────────────────────────────────── §8-h 사람 범주 → 기계 반응
+
+KINDS = ["긴장시작", "전환", "해결"]     # 주석자가 매긴 유형. 우리가 만든 것이 아니다
+PAIR = ("crest:2000", "bandratio:2000")   # 국소 vs 전역 (§8-g)
+CONTROL_PAIR = ("superflux", "centroid")  # 대조 — 아무 쌍이나 DiD가 나오는지
+MIN_KIND_TRACK = 3      # 트랙 안에서 이 미만인 유형은 그 트랙에서 뺀다 (선언)
+MIN_KIND_TOTAL = 8      # 전체가 이 미만인 유형은 판정에서 빼고 보고만 (선언)
+
+
+def kind_steps(tracks: dict, dim: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(계단, 유형, 트랙 id). 유형은 주석의 `kind` 그대로다."""
+    s, k, g = [], [], []
+    for gi, (_, d) in enumerate(tracks.items()):
+        z, tm = d["z"][dim], d["times"]
+        for t, kd in zip(d["events"], d["kinds"]):
+            v = step_at(z, tm, t)
+            if v is None:
+                continue
+            s.append(v); k.append(kd); g.append(gi)
+    return np.asarray(s), np.asarray(k), np.asarray(g)
+
+
+def _keep_mask(k: np.ndarray, g: np.ndarray) -> np.ndarray:
+    """트랙 안에서 3건 미만인 유형은 그 트랙에서 뺀다 ([D-18] — 못 재는 칸을 안 센다)."""
+    m = np.zeros(len(k), dtype=bool)
+    for gi in np.unique(g):
+        for kd in np.unique(k):
+            sel = (g == gi) & (k == kd)
+            if sel.sum() >= MIN_KIND_TRACK:
+                m |= sel
+    return m
+
+
+def _perm(k: np.ndarray, g: np.ndarray, rng) -> np.ndarray:
+    """**층화 순열** — 트랙 안에서만 유형 딱지를 섞는다."""
+    kk = k.copy()
+    for gi in np.unique(g):
+        sel = g == gi
+        kk[sel] = rng.permutation(k[sel])
+    return kk
+
+
+def score_al(tracks: dict, rng) -> dict:
+    """AL (계기) — **유형이 계단 크기에 영향을 주는가.** 통계량은 유형별 중앙의 폭."""
+    out: dict = {"dims": list(PAIR), "kinds": KINDS, "per_dim": {}}
+    for dim in PAIR:
+        s, k, g = kind_steps(tracks, dim)
+        m = _keep_mask(k, g)
+        s, k, g = s[m], k[m], g[m]
+        counts = {kd: int((k == kd).sum()) for kd in KINDS}
+        scored = [kd for kd in KINDS if counts.get(kd, 0) >= MIN_KIND_TOTAL]
+        if len(scored) < 2:
+            out["per_dim"][dim] = {"undecidable": "판정 가능한 유형이 2개 미만이다",
+                                   "counts": counts}
+            continue
+        med = {kd: float(np.median(s[k == kd])) for kd in scored}
+        obs = max(med.values()) - min(med.values())
+        null = np.empty(N_PERM)
+        for i in range(N_PERM):
+            kk = _perm(k, g, rng)
+            mm = [np.median(s[kk == kd]) for kd in scored]
+            null[i] = max(mm) - min(mm)
+        out["per_dim"][dim] = {
+            "counts": counts, "scored_kinds": scored,
+            "median_by_kind": {kd: round(v, 4) for kd, v in med.items()},
+            "spread": round(obs, 4), "null_p95": round(float(np.percentile(null, 95)), 4),
+            "p": round(float((null >= obs).mean()), 4),
+            "significant": bool(float((null >= obs).mean()) < 0.05)}
+    sig = [d for d, r in out["per_dim"].items() if r.get("significant")]
+    out["rule"] = "두 좌표 중 최소 하나에서 유형별 중앙의 폭이 순열 null p95 초과"
+    out["verdict"] = "성립" if sig else "불성립 — **AM 판정 불가**"
+    out["significant_dims"] = sig
+    return out
+
+
+def did(tracks: dict, pair: tuple, rng, a: str = "긴장시작", b: str = "전환") -> dict:
+    """차이의 차이 — **두 좌표가 유형을 다르게 순위 매기는가.**
+
+        DiD = [P0(a) − P0(b)] − [P1(a) − P1(b)]
+
+    좌표마다 z 척도가 다르게 퍼지므로 절대 크기를 비교하면 척도를 비교하게 된다.
+    **차이의 차이가 그 척도를 소거한다** — 묻는 것은 순서의 차이다.
+    """
+    d0, d1 = pair
+    s0, k, g = kind_steps(tracks, d0)
+    s1, k1, g1 = kind_steps(tracks, d1)
+    assert np.array_equal(k, k1) and np.array_equal(g, g1)
+    m = _keep_mask(k, g)
+    s0, s1, k, g = s0[m], s1[m], k[m], g[m]
+    if (k == a).sum() < MIN_KIND_TOTAL or (k == b).sum() < MIN_KIND_TOTAL:
+        return {"undecidable": f"{a} 또는 {b}가 {MIN_KIND_TOTAL}건 미만이다 [D-19]"}
+
+    def stat(kk):
+        return ((np.median(s0[kk == a]) - np.median(s0[kk == b]))
+                - (np.median(s1[kk == a]) - np.median(s1[kk == b])))
+
+    obs = float(stat(k))
+    null = np.array([stat(_perm(k, g, rng)) for _ in range(N_PERM)])
+    return {"pair": [d0, d1], "kind_a": a, "kind_b": b,
+            "n_a": int((k == a).sum()), "n_b": int((k == b).sum()),
+            f"{d0}_a": round(float(np.median(s0[k == a])), 4),
+            f"{d0}_b": round(float(np.median(s0[k == b])), 4),
+            f"{d1}_a": round(float(np.median(s1[k == a])), 4),
+            f"{d1}_b": round(float(np.median(s1[k == b])), 4),
+            "did": round(obs, 4),
+            "null_p95": round(float(np.percentile(null, 95)), 4),
+            "p": round(float((null >= obs).mean()), 4),
+            "significant": bool(float((null >= obs).mean()) < 0.05)}
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -218,6 +328,7 @@ def main() -> None:
                for e in a.events]
         tracks[p.stem] = {
             "times": np.asarray(F.times, dtype=float), "events": ev, "is_synth": syn,
+            "kinds": [e.kind for e in a.events],
             "z": {d: ti._z(np.asarray(F.X[:, names.index(d)], dtype=np.float64))
                   for d in dims if d in names}}
         print(f"▸ {p.stem[:34]:36}사건 {len(ev):3d}건 · 음색 어휘 {sum(syn):3d}건 · "
@@ -298,6 +409,40 @@ def main() -> None:
                   f"부호 중앙 {r['median_signed']:+.3f}")
         print(f"   합계 {ak['n_up']}/{ak['n']} ({ak['frac_up']:.0%}) · "
               f"p={ak['binom_p']:.4f} → **{ak['verdict']}**")
+
+    # ── §8-h — 사람 범주 → 기계 반응
+    print("\n━━ §8-h · 사람이 매긴 유형에 채널이 어떻게 반응하는가")
+    al = score_al(tracks, rng)
+    doc["AL"] = al
+    for dim, r in al["per_dim"].items():
+        if "undecidable" in r:
+            print(f"   {dim:16}{r['undecidable']}  {r['counts']}")
+            continue
+        med = " · ".join(f"{kd} {v:.3f}" for kd, v in r["median_by_kind"].items())
+        print(f"   {dim:16}{med}  폭 {r['spread']:+.3f} vs null p95 "
+              f"{r['null_p95']:+.3f}  p={r['p']:.4f}")
+    print(f"   AL (계기) → **{al['verdict']}**")
+
+    if not al["significant_dims"]:
+        doc["AM"] = doc["AN"] = {"verdict": "판정 불가 — AL이 불성립이다 [D-19]"}
+    else:
+        am = did(tracks, PAIR, rng)
+        an = did(tracks, CONTROL_PAIR, rng)
+        doc["AM"], doc["AN"] = am, an
+        for nm, r, tag in (("AM (본)", am, "국소 vs 전역"),
+                           ("AN (대조)", an, "아무 쌍")):
+            if "undecidable" in r:
+                print(f"   {nm} {r['undecidable']}")
+                continue
+            print(f"   {nm} {tag} {r['pair'][0]}/{r['pair'][1]}  "
+                  f"DiD {r['did']:+.4f} vs null p95 {r['null_p95']:+.4f}  p={r['p']:.4f}")
+        if "significant" in am:
+            vac = an.get("significant") and abs(an.get("did", 0)) >= abs(am["did"])
+            doc["AM"]["verdict"] = (
+                "판정 불가 — 대조 쌍도 같은 크기로 유의하다. **AM은 공허하다** [L-30]"
+                if vac else "성립" if am["significant"] else
+                "불성립 — 두 채널이 사람 범주를 같은 방식으로 본다")
+            print(f"   → **{doc['AM']['verdict']}**")
 
     OUT.mkdir(exist_ok=True)
     (OUT / args.json).write_text(json.dumps(doc, ensure_ascii=False, indent=1,
