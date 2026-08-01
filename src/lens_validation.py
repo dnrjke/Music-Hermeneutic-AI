@@ -123,14 +123,19 @@ TARGETS = {
     # 있는가"에 대한 직접 검사다(예측 G). 다만 탐침을 늘리면 다른 렌즈의
     # `best_other`가 바뀌어 §4-f·§4-g의 선택도가 전부 움직인다 — 렌즈가
     # 나빠진 게 아니라 탐침이 늘어난 것이다.
-    "L_spectral": ["bandstop_low", "bandstop_mid", "bandstop_high"],
+    # `bandstop_2k`는 §8-f에서 추가됐다. **탐침 커버리지 구멍을 메운다** —
+    # 2000–8000 Hz를 겨냥하는 조작이 하나도 없었고, 사람과 닿는 것으로 드러난
+    # `bandratio:2000`이 하필 그 대역에 있다(§8-e). ⚠ 탐침을 늘리면 다른 렌즈의
+    # `best_other`가 전부 바뀐다 — §4-f/g 수치와 **나란히** 읽을 것 ([M-26]).
+    "L_spectral": ["bandstop_low", "bandstop_mid", "bandstop_2k", "bandstop_high"],
     "L_space": ["mono_fold", "widen"],
 }
 
 # 조작이 지우는 대역의 폭 — 겹침·반응이 mid에서 크게 나와도 **"앵커를
 # 나르니까"가 아니라 "에너지를 가장 많이 지우니까"일 수 있다**([D-24] 교란).
 # 그래서 ΔLUFS를 같이 낸다 ([M-32] — 통제를 출력이 아니라 라우드니스에 건다).
-BAND_OCTAVES = {"bandstop_low": 2.0, "bandstop_mid": 4.1, "bandstop_high": 3.3}
+BAND_OCTAVES = {"bandstop_low": 2.0, "bandstop_mid": 4.1,
+                "bandstop_2k": 2.0, "bandstop_high": 3.3}
 
 # ── §4-i ΔLUFS 매칭 대역. **중심을 로그 주파수에서 고정하고 폭만 맞춘다.**
 #
@@ -290,6 +295,7 @@ def transforms(beat_s: float) -> dict:
     rng = np.random.default_rng(20260731)
     h_lo = _fir_bandstop(30.0, 120.0)
     h_mid = _fir_bandstop(120.0, 2000.0)
+    h_2k = _fir_bandstop(2000.0, 8000.0)   # §8-f. 경계는 CREST_BANDS 그대로
     h_hi = _fir_bandstop(8000.0, 20000.0)
 
     def mid_side(L, R, s_gain):
@@ -306,6 +312,7 @@ def transforms(beat_s: float) -> dict:
         "widen": lambda L, R: mid_side(L, R, 2.0),
         "bandstop_low": lambda L, R: (_apply(h_lo, L), _apply(h_lo, R)),
         "bandstop_mid": lambda L, R: (_apply(h_mid, L), _apply(h_mid, R)),
+        "bandstop_2k": lambda L, R: (_apply(h_2k, L), _apply(h_2k, R)),
         "bandstop_high": lambda L, R: (_apply(h_hi, L), _apply(h_hi, R)),
         "compress": lambda L, R: (_compress(L), _compress(R)),
         "lowband_shift": lambda L, R: (_lowband_shift(L, beat_s),
@@ -442,8 +449,8 @@ def main() -> None:
 
     reg, _ = ann_mod.registered(ROOT / "Docs" / "annotations")
     order = ["identity", "gain", "noise", "mono_fold", "widen", "bandstop_low",
-             "bandstop_mid", "bandstop_high", "compress", "lowband_shift",
-             "phase_rand"]
+             "bandstop_mid", "bandstop_2k", "bandstop_high", "compress",
+             "lowband_shift", "phase_rand"]
     if args.self_check:
         order = ["identity", "mono_fold", "widen"]
 

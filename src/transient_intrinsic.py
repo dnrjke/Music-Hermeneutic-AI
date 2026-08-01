@@ -162,14 +162,103 @@ OWN_BAND = {
     "crest:30": ["bandstop_low", "lowband_shift"],
     "crest:120": ["bandstop_mid"],
     "crest:500": ["bandstop_mid"],
-    "crest:2000": [],                     # 2–8 kHz — **어떤 대역 조작도 안 건드린다**
+    # §8-f 이전에는 비어 있었다 — 2–8 kHz를 겨냥하는 조작이 없었기 때문이고,
+    # 그래서 `crest:2000`이 **무조건** 인증됐다. `bandstop_2k`가 들어오면서
+    # 자기 대역이 생겼고 **조건부로 강등될 것**이다 (§8-f 예측 AJ).
+    "crest:2000": ["bandstop_2k"],
     "crest:8000": ["bandstop_high"],
     "hpss:perc": [],
     "superflux:low": ["bandstop_low", "lowband_shift"],
     "superflux:mid": ["bandstop_mid"],
-    "superflux:high": ["bandstop_high"],
+    # ⚠ **`ONSET_BANDS`의 high는 2000–20000이다** (`features.py`) — `CREST_BANDS`의
+    # 8000–20000이 아니다. 그래서 `bandstop_2k`도 자기 대역을 지운다.
+    # §8-f 자기점검에서 드러났다 — 이 항목이 `bandstop_high`만 갖고 있었다.
+    "superflux:high": ["bandstop_2k", "bandstop_high"],
 }
 SELF_PROBE = "compress"       # 트랜지언트를 바꾸는 유일한 조작
+
+
+BAND_OPS = ["bandstop_low", "bandstop_mid", "bandstop_2k", "bandstop_high"]
+LOCAL_GLOBAL = [("crest:30", "lowratio", "bandstop_low"),
+                ("crest:2000", "bandratio:2000", "bandstop_2k"),
+                ("crest:8000", "highratio", "bandstop_high")]
+
+
+AH_DIMS = ["crest:30", "superflux:low", "crest:8000"]   # 선언에 잠긴 셋
+
+
+def score_ah(lv_doc: dict, mult: float = 3.0) -> dict:
+    """§8-f 예측 AH — **계측기 자기점검.**
+
+    `bandstop_2k`는 8193-tap 선형위상 FIR라 **시간축을 정확히 보존**한다. 따라서
+    2–8 kHz 밖에서 **대역 내부에 닫힌** 좌표는 안 움직여야 한다. 움직이면 렌즈가
+    아니라 **계측기가 고장 난 것**이다 — `mono_fold`의 0-예측과 같은 형태다.
+
+    ⚠ **몫 좌표(`lowratio`·`highratio`)는 대상이 아니다** — 분모가 바뀌므로
+    움직이는 것이 정상이다.
+    """
+    out: dict = {"dims": AH_DIMS, "noise_mult": mult, "track": {}}
+    for tr, v in lv_doc.get("track", {}).items():
+        R = v["response"]
+        if "bandstop_2k" not in R:
+            continue
+        rows = {}
+        for d in AH_DIMS:
+            r = float(R["bandstop_2k"]["per_feature"][d])
+            f = float(R["noise"]["per_feature"][d])
+            rows[d] = {"response": r, "noise_floor": f,
+                       "over_noise": round(r / max(f, 1e-12), 3),
+                       "ok": bool(r <= mult * f)}
+        out["track"][tr] = {"dlufs": R["bandstop_2k"].get("dlufs"), "dims": rows}
+    n = len(out["track"])
+    ok = sum(all(x["ok"] for x in v["dims"].values()) for v in out["track"].values())
+    out["n_pass"], out["n"] = ok, n
+    out["verdict"] = ("성립" if n and ok == n else
+                      "**계측기 고장** — FIR가 대역을 안 지켰거나 정규화가 개입했다. "
+                      "아래 전부 판정 불가")
+    return out
+
+
+def score_ai(lv_doc: dict, mult: float = 3.0) -> dict:
+    """§8-f 예측 AI — **국소 vs 전역.**
+
+        `crest:X`   (대역 **내부**의 max/mean)  → 자기 대역 조작에만 반응
+        비율 좌표    (전대역 분모를 쓴다)        → **모든** 대역 조작에 반응
+
+    ⚠ **발견이 아니라 재현 검사다** — 30–120과 8–20 k 쌍에서는 `bandstop_2k`
+    이전에 이미 보였다. 2–8 kHz 쌍이 세 번째다. 안 되는 쪽이 정보가 크다.
+    """
+    out: dict = {"pairs": LOCAL_GLOBAL, "band_ops": BAND_OPS,
+                 "noise_mult": mult, "track": {}}
+    for tr, v in lv_doc.get("track", {}).items():
+        R = v["response"]
+        if any(o not in R for o in BAND_OPS):
+            continue
+        rows = {}
+        for local, glob, own in LOCAL_GLOBAL:
+            def above(dim):
+                f = float(R["noise"]["per_feature"][dim])
+                return {o: bool(float(R[o]["per_feature"][dim]) > mult * f)
+                        for o in BAND_OPS}
+            al, ag = above(local), above(glob)
+            rows[f"{local} vs {glob}"] = {
+                "local_dim": local, "global_dim": glob, "own_op": own,
+                "local_above": al, "global_above": ag,
+                "local_only_own": bool(al[own] and not any(
+                    al[o] for o in BAND_OPS if o != own)),
+                "global_all": bool(all(ag.values()))}
+        out["track"][tr] = rows
+    keys = [f"{a} vs {b}" for a, b, _ in LOCAL_GLOBAL]
+    out["summary"] = {
+        k: {"local_only_own": sum(r[k]["local_only_own"] for r in out["track"].values()),
+            "global_all": sum(r[k]["global_all"] for r in out["track"].values()),
+            "n": len(out["track"])} for k in keys}
+    tgt = keys[1]     # 2–8 kHz 쌍이 이 판의 대상이다
+    s = out["summary"][tgt]
+    out["verdict"] = ("성립" if s["local_only_own"] == s["n"] and s["global_all"] == s["n"]
+                      else "불성립 — 2–8 kHz에 특수 사정이 있다")
+    out["target_pair"] = tgt
+    return out
 
 
 def certify_dims(lv_doc: dict) -> dict:
@@ -325,7 +414,26 @@ def main() -> None:
     # ── 차원 단위 인증. **[M-38]은 렌즈 단위로만 돈다 — 그것이 신호를 지웠다**
     lvp = OUT / "lens_validation.json"
     if lvp.exists():
-        cert = certify_dims(json.loads(lvp.read_text(encoding="utf-8")))
+        lv_doc = json.loads(lvp.read_text(encoding="utf-8"))
+        if all("bandstop_2k" in v["response"] for v in lv_doc.get("track", {}).values()):
+            ah = score_ah(lv_doc)
+            doc["AH"] = ah
+            print("━━ AH (§8-f 계기·자기점검) — bandstop_2k가 2–8 kHz 밖 "
+                  "**대역-내부** 좌표를 안 건드리는가")
+            for tr, v in ah["track"].items():
+                worst = max(v["dims"].values(), key=lambda x: x["over_noise"])
+                print(f"   {tr[:30]:32}ΔLUFS {v['dlufs']:+.2f} · 최대 ×잡음 "
+                      f"{worst['over_noise']:.3f}")
+            print(f"   {ah['n_pass']}/{ah['n']} → **{ah['verdict']}**\n")
+            ai = score_ai(lv_doc)
+            doc["AI"] = ai
+            print("━━ AI (§8-f 본) — 국소 vs 전역 (대역 조작 4종, 잡음 바닥 ×3)")
+            for k, s in ai["summary"].items():
+                mark = "  ◀ 이 판의 대상" if k == ai["target_pair"] else ""
+                print(f"   {k:34}국소=자기대역만 {s['local_only_own']}/{s['n']} · "
+                      f"전역=넷 다 {s['global_all']}/{s['n']}{mark}")
+            print(f"   → **{ai['verdict']}**\n")
+        cert = certify_dims(lv_doc)
         doc["dim_certification"] = cert
         print("━━ 차원 단위 인증 — `compress`가 어느 좌표를 **선택적으로** 움직이는가")
         print("   (자기 대역을 지우는 조작은 분모에서 뺀다 — d²=36.0은 Z_CLIP 포화다)")

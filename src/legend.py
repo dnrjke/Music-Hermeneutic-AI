@@ -66,6 +66,7 @@ MIN_SEG_FRAMES = 500    # 구간 활성도 판정 불가 문턱. 선언에 잠�
 OPERATION = {
     "bandstop_low":  "30–120 Hz 제거",
     "bandstop_mid":  "120–2000 Hz 제거",
+    "bandstop_2k":   "2–8 kHz 제거",
     "bandstop_high": "8–20 kHz 제거",
     "mono_fold":     "모노 합 0.5(L+R)로 접기",
     "widen":         "스테레오 폭 2배",
@@ -81,6 +82,7 @@ INVARIANT = {
     "widen": "모노 합 `0.5(L+R)`을 **정확히** 보존",
     "bandstop_low": "시간축을 **정확히** 보존 (8193-tap 선형위상 FIR)",
     "bandstop_mid": "시간축을 **정확히** 보존 (8193-tap 선형위상 FIR)",
+    "bandstop_2k": "시간축을 **정확히** 보존 (8193-tap 선형위상 FIR)",
     "bandstop_high": "시간축을 **정확히** 보존 (8193-tap 선형위상 FIR)",
     "compress": "시간축 · 대역 비율(근사)",
     "lowband_shift": "재료 · 길이",
@@ -236,7 +238,8 @@ def main() -> None:
     seg_doc = json.loads((OUT / "segments.json").read_text(encoding="utf-8"))
     reg, _ = ann_mod.registered(ROOT / "Docs" / "annotations")
     order = ["identity", "gain", "noise", "mono_fold", "widen", "bandstop_low",
-             "bandstop_mid", "bandstop_high", "compress", "lowband_shift"]
+             "bandstop_mid", "bandstop_2k", "bandstop_high", "compress",
+             "lowband_shift"]
 
     doc: dict = {"declared_commit": ["d32a34f", "34c9871"],
                  "candidates": CANDIDATES,

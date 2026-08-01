@@ -70,6 +70,49 @@ def step_at(z: np.ndarray, times: np.ndarray, t: float) -> float | None:
     return abs(float(np.median(z[b]) - np.median(z[a])))
 
 
+def signed_step_at(z, times, t: float) -> float | None:
+    """**부호 있는** 계단. `|·|`를 씌우지 않는다 — §8-f 예측 AK가 방향을 묻는다."""
+    a = (times >= t - STEP_S) & (times < t)
+    b = (times >= t) & (times < t + STEP_S)
+    if a.sum() < 5 or b.sum() < 5:
+        return None
+    return float(np.median(z[b]) - np.median(z[a]))
+
+
+def score_ak(tracks: dict, dim: str) -> dict:
+    """§8-f 예측 AK — **기전 감사.** 음색 사건에서 부호가 상승 우세인가.
+
+    §8-e의 기전은 *"2–8 kHz 음원이 들어온다"*인데 `bandratio`는 **몫**이라
+    **다른 대역이 빠져도 오른다.** 부호를 안 보면 그 위협이 안 걸린다 —
+    **방금 채점한 결과에 대한 감사다.**
+
+    부호 검정(우연 0.5). 이항 단측.
+    """
+    from scipy.stats import binomtest
+
+    up, tot, per = 0, 0, {}
+    for tr, d in tracks.items():
+        z, tm = d["z"][dim], d["times"]
+        s = [signed_step_at(z, tm, t)
+             for t, syn in zip(d["events"], d["is_synth"]) if syn]
+        s = [v for v in s if v is not None]
+        if not s:
+            continue
+        per[tr] = {"n": len(s), "n_up": int(sum(v > 0 for v in s)),
+                   "median_signed": round(float(np.median(s)), 4)}
+        up += per[tr]["n_up"]
+        tot += len(s)
+    if tot < 5:
+        return {"undecidable": "부호가 정의되는 음색 사건이 5건 미만이다 [D-19]"}
+    p = float(binomtest(up, tot, 0.5, alternative="greater").pvalue)
+    return {"per_track": per, "n": tot, "n_up": up,
+            "frac_up": round(up / tot, 3), "binom_p": round(p, 4),
+            "rule": "음색 사건에서 상승 우세 — 부호 검정 우연 0.5, 단측",
+            "verdict": ("성립" if p < 0.05 else
+                        "불성립 — **§8-e의 기전 진술이 위태롭다.** 판정(AE·AG·AF)은 "
+                        "그대로 두고 기전 진술만 철회한다 [D-24]")}
+
+
 def collect(tracks: dict, dim: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """전 트랙의 (계단, 음색 딱지, 트랙 id). **순열은 트랙 안에서만 섞는다.**"""
     s, m, g = [], [], []
@@ -242,6 +285,19 @@ def main() -> None:
                          "verdict": ("성립 — 이중 해리" if not cs.get("significant")
                                      else "불성립 — 뾰족함도 가른다. 기전이 틀렸다")}
         print(f"━━ AF (대조) — **{doc['AF']['verdict']}**")
+
+    # ── §8-f 예측 AK — 기전 감사. **방금 채점한 결과에 대한 감사다**
+    doc["AK"] = score_ak(tracks, MAIN)
+    ak = doc["AK"]
+    print(f"\n━━ AK (기전 감사) — 음색 사건에서 {MAIN}의 **부호**")
+    if "undecidable" in ak:
+        print(f"   {ak['undecidable']}")
+    else:
+        for tr, r in ak["per_track"].items():
+            print(f"   {tr[:30]:32}상승 {r['n_up']:2d}/{r['n']:2d} · "
+                  f"부호 중앙 {r['median_signed']:+.3f}")
+        print(f"   합계 {ak['n_up']}/{ak['n']} ({ak['frac_up']:.0%}) · "
+              f"p={ak['binom_p']:.4f} → **{ak['verdict']}**")
 
     OUT.mkdir(exist_ok=True)
     (OUT / args.json).write_text(json.dumps(doc, ensure_ascii=False, indent=1,
