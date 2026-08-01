@@ -35,6 +35,7 @@ import multirate as mr            # noqa: E402
 import predictor as pred          # noqa: E402
 import segmenter_compare as sc    # noqa: E402
 import threshold_survey as thsv   # noqa: E402
+import predictor_score as ps      # noqa: E402
 import transient_intrinsic as ti  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,6 +97,52 @@ def survival(per_level: dict, bar_s: float) -> list[dict]:
             else:
                 break
         out.append({"t": round(float(t), 2), "survival": float(top)})
+    return out
+
+
+def references(cv: dict, s, mt: np.ndarray, bar_s: float,
+               n_ref: int = 3) -> list[dict]:
+    """**어느 과거를 불러왔나** — `w_τ` 상위 k를 타임코드로. [R-24]대로 공개한다.
+
+    §9-a 선언이 언급 항목에 「참조」를 요구하는데 §8-r 구현이 빠뜨렸다.
+    """
+    if cv is None:
+        return [{} for _ in mt]
+    tk_t, tk_w = ps.topk_times({"topk_idx": cv["topk"]["idx"],
+                                "topk_w": cv["topk"]["w"], "unit_edges": s.edges})
+    q_t = np.asarray(cv["times"], dtype=float)
+    out = []
+    for x in mt:
+        k = int(np.argmin(np.abs(q_t - x)))
+        w = tk_w[k].astype(np.float64)
+        tot = w.sum()
+        if tot <= 1e-12:
+            out.append({})
+            continue
+        wn = w / tot
+        # ⚠ **덩어리로 묶는다** ([M-09]). 프레임 스케일은 이웃 프레임이 거의
+        #    중복이라, 상위 k를 그냥 늘어놓으면 `0:29.4 · 0:29.5 · 0:29.5`처럼
+        #    **한 군데를 세 번** 보여 준다 — 읽는 쪽이 "과거 세 곳"으로 오독한다.
+        #    1마디 안의 후보를 한 덩어리로 합치고 몫을 더한다.
+        ok = [(float(tk_t[k][j]), float(wn[j])) for j in range(len(wn))
+              if tk_t[k][j] >= 0 and wn[j] > 0]
+        ok.sort()
+        blobs = []
+        for tt, ww in ok:
+            if blobs and tt - blobs[-1]["t1"] < bar_s:
+                blobs[-1]["t1"] = tt
+                blobs[-1]["share"] += ww
+                if ww > blobs[-1]["_peak"]:
+                    blobs[-1]["_peak"], blobs[-1]["t"] = ww, tt
+            else:
+                blobs.append({"t": tt, "t0": tt, "t1": tt, "share": ww, "_peak": ww})
+        blobs.sort(key=lambda b: -b["share"])
+        out.append({"top": [{"t": round(b["t"], 1),
+                             "span": [round(b["t0"], 1), round(b["t1"], 1)],
+                             "share": round(b["share"], 3)}
+                            for b in blobs[:n_ref]],
+                    "n_blobs": len(blobs),
+                    "topk_coverage": round(float(tot), 3)})
     return out
 
 
@@ -211,8 +258,12 @@ def run_track(p: Path, device: str, events: list[float] | None, rng,
         per_level = sweep(coord, bar_s, span)
         surv = survival(per_level, bar_s)
         mt = np.array([x["t"] for x in surv], dtype=float)
-        for x, a in zip(surv, attribution(coord, mt, bar_s)):
+        cvx = cit.curves(fr, cand_mask=~pred.degenerate_units(fr),
+                         lag=max(int(fr.m_units), pred.K_CONTEXT))
+        for x, a, rf in zip(surv, attribution(coord, mt, bar_s),
+                            references(cvx, fr, mt, bar_s)):
             x.update(a)
+            x["reference"] = rf
         au = score_au(per_level, bar_s, span)
         per_axis = {"**20축 합집합(병합)**": {k: v["per_min"]
                                               for k, v in au["levels"].items()}}
@@ -244,8 +295,13 @@ def run_track(p: Path, device: str, events: list[float] | None, rng,
     per_level = sweep(trig, bar_s, span)
     surv = survival(per_level, bar_s)
     mt = np.array([x["t"] for x in surv], dtype=float)
-    for x, a in zip(surv, attribution(coord, mt, bar_s)):
+    # **참조를 붙인다** — §9-a 선언이 언급 항목에 요구하는데 §8-r 구현이 빠뜨렸다
+    cvr = cit.curves(fr, cand_mask=~pred.degenerate_units(fr),
+                     lag=max(int(fr.m_units), pred.K_CONTEXT))
+    for x, a, rf in zip(surv, attribution(coord, mt, bar_s),
+                        references(cvr, fr, mt, bar_s)):
         x.update(a)
+        x["reference"] = rf
 
     # ── [L-44] 조사 표의 마지막 행 = 선언이 소비할 결합 그대로
     per_axis = {}
