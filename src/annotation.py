@@ -121,6 +121,7 @@ def registered(directory: str | Path) -> tuple[dict[str, "Annotation"], list[str
     반환 두 번째 값은 제외 사유 목록이다. 조용히 빠지면 잠금이 아니라 버그가 된다.
     """
     ok: dict[str, Annotation] = {}
+    dup: set[str] = set()
     why: list[str] = []
     for p in annotation_files(directory):
         try:
@@ -134,7 +135,27 @@ def registered(directory: str | Path) -> tuple[dict[str, "Annotation"], list[str
                 "해시다 — 커밋한 뒤에 측정한다"
             )
             continue
-        ok[a.meta.get("source_file", "")] = a
+        key = a.meta.get("source_file", "")
+        # ⚠ **같은 음원을 가리키는 주석이 둘 이상이면 조용히 덮어쓰지 않는다.**
+        #
+        # 2026-08-01 사고: `laur_cry_of_viyella_v1.md`(보존본)가 새 주석과 같은
+        # `source_file`을 가리켰고, 알파벳순으로 나중에 처리돼 **새 주석을 조용히
+        # 덮어썼다.** 측정이 v1으로 돌았는데 산출물은 v2인 것처럼 보였다 —
+        # 값이 비트 단위로 안 변한 것을 보고서야 알았다.
+        #
+        # [L-09]가 "규율보다 잠금이 낫다"고 세운 체계에 **조용한 덮어쓰기** 구멍이
+        # 있었던 것이다. 보존본을 같은 디렉터리에 두는 것은 정당한 행위이므로
+        # **막을 것은 보존이 아니라 침묵**이다. 둘 다 뺀다 — 어느 쪽이 현행인지
+        # 코드가 고를 문제가 아니다 ([D-19]: 못 고르면 판정하지 않는다).
+        if key in ok or key in dup:
+            dup.add(key)
+            why.append(
+                f"{key}: **같은 음원을 가리키는 주석이 둘 이상이다** — "
+                f"보존본을 `_` 접두사로 옮기거나 디렉터리 밖으로 빼라. "
+                f"어느 쪽이 현행인지 코드가 못 고른다 [D-19]")
+            ok.pop(key, None)
+            continue
+        ok[key] = a
     return ok, why
 
 
