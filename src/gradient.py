@@ -190,7 +190,8 @@ def score_aw(surv: list[dict], events: list[float], rng) -> dict:
 
 # ─────────────────────────────────────────────────────────── 실행
 
-def run_track(p: Path, device: str, events: list[float] | None, rng) -> dict:
+def run_track(p: Path, device: str, events: list[float] | None, rng,
+              trigger: str = "accounting") -> dict:
     bars = mr.build_track(p, device=device, scales=["bar"]).get("bar")
     fr = mr.build_track(p, device=device, scales=["frame"]).get("frame")
     if bars is None or fr is None:
@@ -203,7 +204,25 @@ def run_track(p: Path, device: str, events: list[float] | None, rng) -> dict:
                   1.0 / float(np.median(np.diff(ftimes))))
              for i, nm in enumerate(fr.names)}
 
-    # ── 회계 축 (트리거)
+    # ── 트리거. **AX는 좌표 축을 트리거로 쓴 판본이다** ([R-23] — 축을 안 줄인다)
+    if trigger == "coord":
+        # §8-n 판본: 좌표 20축을 트리거로. §8-o에서 Otsu 단일 문턱으로 포화했는데
+        # **사다리를 걸면 위쪽 칸에서 안 포화할 수 있다** — 그것을 보는 것이 AX다
+        per_level = sweep(coord, bar_s, span)
+        surv = survival(per_level, bar_s)
+        mt = np.array([x["t"] for x in surv], dtype=float)
+        for x, a in zip(surv, attribution(coord, mt, bar_s)):
+            x.update(a)
+        au = score_au(per_level, bar_s, span)
+        per_axis = {"**20축 합집합(병합)**": {k: v["per_min"]
+                                              for k, v in au["levels"].items()}}
+        return {"span_s": round(span, 2), "bar_s": round(bar_s, 3),
+                "trigger": "coord", "per_axis_rate": per_axis, "AU": au,
+                "mentions": surv, "n_mentions": len(surv),
+                "AV": score_av(surv, rng),
+                "AW": (score_aw(surv, events, rng) if events else
+                       {"undecidable": "사전 등록 주석이 없다"})}
+
     st = pred.setup(fr, cand_mask=~pred.degenerate_units(fr),
                     lag=max(int(fr.m_units), pred.K_CONTEXT))
     trig: dict = {}
@@ -250,6 +269,9 @@ def main() -> None:
     sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="§8-r 트리거/귀속 + 문턱 스윕")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--trigger", choices=("accounting", "coord"),
+                    default="accounting",
+                    help="§8-r 예측 AX — 좌표 축을 트리거로 쓴 판본을 나란히 낸다")
     ap.add_argument("--json", default="gradient.json")
     args = ap.parse_args()
 
@@ -262,10 +284,13 @@ def main() -> None:
     reg, _ = ann_mod.registered(ROOT / "Docs" / "annotations")
     rng = np.random.default_rng(SEED)
     doc: dict = {"declared_commit": "6956790", "ladder": list(LADDER),
-                 "trigger": TRIGGER, "human_rate": list(HUMAN_RATE), "track": {}}
+                 "trigger_mode": args.trigger,
+                 "trigger": TRIGGER if args.trigger == "accounting" else "좌표 20축",
+                 "human_rate": list(HUMAN_RATE), "track": {}}
     for p in mr.target_paths(None):
         a = reg.get(p.name)
-        r = run_track(p, args.device, [e.t for e in a.events] if a else None, rng)
+        r = run_track(p, args.device, [e.t for e in a.events] if a else None,
+                      rng, args.trigger)
         doc["track"][p.stem] = r
         if "AU" not in r:
             print(f"▸ {p.stem[:30]:32}{r.get('skipped')}")

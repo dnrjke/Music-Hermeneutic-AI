@@ -56,6 +56,8 @@ EXPECTED = {
            "03.Grievous Lady": -0.305,
            "07.Viyella’s Nightmare": -0.174,
            "09.Swift Swing (2024 ReMaster)": -0.230},
+    # §8-r 예측 AX — 좌표 축 트리거 판본. **비교 기준이 없으므로 BG를 안 건다**
+    "ax": {},
 }
 
 
@@ -153,7 +155,8 @@ def main() -> None:
                  "expected_per_track": EXPECTED, "version": {}}
 
     for ver, evs, gfile in (("v1", ev_v1, "gradient.json"),
-                            ("v2", ev_v2, "gradient_v2.json")):
+                            ("v2", ev_v2, "gradient_v2.json"),
+                            ("ax", ev_v2, "gradient_ax.json")):
         gp = OUT / gfile
         if not gp.exists():
             continue
@@ -203,7 +206,8 @@ def main() -> None:
         print()
 
     # ── 채점
-    ok = [v for v in doc["version"].values() if "pooled" in v]
+    ok = [doc["version"][k] for k in ("v1", "v2")
+          if "pooled" in doc["version"].get(k, {})]
     be = all(v["pooled"]["roll"]["significant"] for v in ok) and len(ok) == 2
     doc["BE"] = {"rule": "풀링·층화 ρ<0 이고 순환 이동 null에서도 p<0.05 — v1·v2 모두",
                  "verdict": ("성립" if be else
@@ -217,6 +221,22 @@ def main() -> None:
                      "note": ("[D-11] — n=4에 오차 막대가 없다. 순위를 안 읽고 "
                               "**구별되는가**까지만 읽는다")}
         print(f"━━ BF (대조) — 트랙별 유의: iid {n_iid}/4 → 순환 이동 {n_rol}/4")
+
+    # ── AX (§8-r 대조) — 회계 트리거 vs 좌표 트리거. **손이 이겨도 정보다**
+    ax, v2 = doc["version"].get("ax"), doc["version"].get("v2")
+    if ax and v2 and "pooled" in ax and "pooled" in v2:
+        a_, b_ = v2["pooled"]["roll"], ax["pooled"]["roll"]
+        doc["AX"] = {
+            "accounting": {"rho": a_["spearman"], "p_roll": a_["p"], "n": a_["n"]},
+            "coord": {"rho": b_["spearman"], "p_roll": b_["p"], "n": b_["n"]},
+            "rule": "회계 트리거가 좌표 트리거보다 AW에서 낫다는 보장은 없다",
+            "note": "**손이 이겨도 정보다** — 좌표 쪽이 나으면 [M-22]를 다시 본다",
+            "verdict": ("회계 우세" if a_["spearman"] < b_["spearman"] else
+                        "**좌표 우세 — [M-22]를 다시 봐야 한다**")}
+        print(f"\n━━ AX (대조) — 풀링·층화 · 순환 이동 null (v2 주석)")
+        print(f"   회계 트리거  ρ={a_['spearman']:+.4f}  p={a_['p']:.4f}  n={a_['n']}")
+        print(f"   좌표 트리거  ρ={b_['spearman']:+.4f}  p={b_['p']:.4f}  n={b_['n']}")
+        print(f"   → **{doc['AX']['verdict']}**")
 
     OUT.mkdir(exist_ok=True)
     (OUT / args.json).write_text(json.dumps(doc, ensure_ascii=False, indent=1,
