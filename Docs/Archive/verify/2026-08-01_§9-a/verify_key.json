@@ -1,0 +1,414 @@
+{
+ "declared_commit": "ed8702d",
+ "n_per_group": 19,
+ "gradient": "gradient_v2.json",
+ "items": [
+  {
+   "n": 1,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 114.18,
+   "survival": 3.0,
+   "is_decoy": true,
+   "decoy_source_t": 32.35
+  },
+  {
+   "n": 2,
+   "track": "03.Grievous Lady",
+   "t": 91.43,
+   "survival": 3.0,
+   "is_decoy": true,
+   "decoy_source_t": 11.66
+  },
+  {
+   "n": 3,
+   "track": "07.Viyella’s Nightmare",
+   "t": 243.47,
+   "survival": 1.5,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 4,
+   "track": "07.Viyella’s Nightmare",
+   "t": 258.75,
+   "survival": 0.5,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 5,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 114.18,
+   "survival": 0.75,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 6,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 57.85,
+   "survival": 0.5,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 7,
+   "track": "07.Viyella’s Nightmare",
+   "t": 219.46,
+   "survival": 2.0,
+   "is_decoy": true,
+   "decoy_source_t": 149.08
+  },
+  {
+   "n": 8,
+   "track": "03.Grievous Lady",
+   "t": 77.1,
+   "survival": 0.25,
+   "is_decoy": true,
+   "decoy_source_t": 91.43
+  },
+  {
+   "n": 9,
+   "track": "07.Viyella’s Nightmare",
+   "t": 22.01,
+   "survival": 1.5,
+   "is_decoy": true,
+   "decoy_source_t": 254.38
+  },
+  {
+   "n": 10,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 60.63,
+   "survival": 0.75,
+   "is_decoy": true,
+   "decoy_source_t": 67.51
+  },
+  {
+   "n": 11,
+   "track": "07.Viyella’s Nightmare",
+   "t": 219.46,
+   "survival": 1.0,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 12,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 58.58,
+   "survival": 2.0,
+   "is_decoy": true,
+   "decoy_source_t": 102.91
+  },
+  {
+   "n": 13,
+   "track": "03.Grievous Lady",
+   "t": 96.72,
+   "survival": 1.5,
+   "is_decoy": true,
+   "decoy_source_t": 47.89
+  },
+  {
+   "n": 14,
+   "track": "07.Viyella’s Nightmare",
+   "t": 22.01,
+   "survival": 0.75,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 15,
+   "track": "03.Grievous Lady",
+   "t": 96.72,
+   "survival": 1.0,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 16,
+   "track": "07.Viyella’s Nightmare",
+   "t": 258.75,
+   "survival": 2.5,
+   "is_decoy": true,
+   "decoy_source_t": 114.16
+  },
+  {
+   "n": 17,
+   "track": "03.Grievous Lady",
+   "t": 91.43,
+   "survival": 0.25,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 18,
+   "track": "07.Viyella’s Nightmare",
+   "t": 105.42,
+   "survival": 1.5,
+   "is_decoy": true,
+   "decoy_source_t": 157.82
+  },
+  {
+   "n": 19,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 40.38,
+   "survival": 1.25,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 20,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 122.43,
+   "survival": 3.0,
+   "is_decoy": true,
+   "decoy_source_t": 4.85
+  },
+  {
+   "n": 21,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 107.69,
+   "survival": 0.25,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 22,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 73.0,
+   "survival": 2.0,
+   "is_decoy": true,
+   "decoy_source_t": 22.74
+  },
+  {
+   "n": 23,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 107.69,
+   "survival": 0.75,
+   "is_decoy": true,
+   "decoy_source_t": 114.36
+  },
+  {
+   "n": 24,
+   "track": "03.Grievous Lady",
+   "t": 35.05,
+   "survival": 0.75,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 25,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 60.63,
+   "survival": 1.0,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 26,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 58.58,
+   "survival": 1.25,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 27,
+   "track": "03.Grievous Lady",
+   "t": 77.1,
+   "survival": 1.25,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 28,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 59.25,
+   "survival": 0.75,
+   "is_decoy": true,
+   "decoy_source_t": 114.36
+  },
+  {
+   "n": 29,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 122.43,
+   "survival": 0.5,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 30,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 40.38,
+   "survival": 1.5,
+   "is_decoy": true,
+   "decoy_source_t": 98.3
+  },
+  {
+   "n": 31,
+   "track": "07.Viyella’s Nightmare",
+   "t": 105.42,
+   "survival": 1.25,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 32,
+   "track": "09.Swift Swing (2024 ReMaster)",
+   "t": 73.0,
+   "survival": 1.0,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 33,
+   "track": "03.Grievous Lady",
+   "t": 130.17,
+   "survival": 0.5,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 34,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 57.85,
+   "survival": 3.0,
+   "is_decoy": true,
+   "decoy_source_t": 4.07
+  },
+  {
+   "n": 35,
+   "track": "07.Viyella’s Nightmare",
+   "t": 243.47,
+   "survival": 3.0,
+   "is_decoy": true,
+   "decoy_source_t": 208.35
+  },
+  {
+   "n": 36,
+   "track": "01.cry of viyella (2024 ReMaster)",
+   "t": 59.25,
+   "survival": 0.75,
+   "is_decoy": false,
+   "decoy_source_t": null
+  },
+  {
+   "n": 37,
+   "track": "03.Grievous Lady",
+   "t": 130.17,
+   "survival": 0.75,
+   "is_decoy": true,
+   "decoy_source_t": 137.13
+  },
+  {
+   "n": 38,
+   "track": "03.Grievous Lady",
+   "t": 35.05,
+   "survival": 1.0,
+   "is_decoy": true,
+   "decoy_source_t": 125.25
+  }
+ ],
+ "BH": {
+  "rows": [
+   {
+    "n": 1,
+    "jaccard": 0.286,
+    "differs": true
+   },
+   {
+    "n": 2,
+    "jaccard": 0.143,
+    "differs": true
+   },
+   {
+    "n": 7,
+    "jaccard": 0.083,
+    "differs": true
+   },
+   {
+    "n": 8,
+    "jaccard": 0.1,
+    "differs": true
+   },
+   {
+    "n": 9,
+    "jaccard": 0.357,
+    "differs": true
+   },
+   {
+    "n": 10,
+    "jaccard": 0.143,
+    "differs": true
+   },
+   {
+    "n": 12,
+    "jaccard": 0.182,
+    "differs": true
+   },
+   {
+    "n": 13,
+    "jaccard": 0.286,
+    "differs": true
+   },
+   {
+    "n": 16,
+    "jaccard": 0.182,
+    "differs": true
+   },
+   {
+    "n": 18,
+    "jaccard": 0.667,
+    "differs": true
+   },
+   {
+    "n": 20,
+    "jaccard": 0.389,
+    "differs": true
+   },
+   {
+    "n": 22,
+    "jaccard": 0.375,
+    "differs": true
+   },
+   {
+    "n": 23,
+    "jaccard": 0.0,
+    "differs": true
+   },
+   {
+    "n": 28,
+    "jaccard": 0.0,
+    "differs": true
+   },
+   {
+    "n": 30,
+    "jaccard": 0.0,
+    "differs": true
+   },
+   {
+    "n": 34,
+    "jaccard": 0.312,
+    "differs": true
+   },
+   {
+    "n": 35,
+    "jaccard": 0.462,
+    "differs": true
+   },
+   {
+    "n": 37,
+    "jaccard": 0.222,
+    "differs": true
+   },
+   {
+    "n": 38,
+    "jaccard": 0.429,
+    "differs": true
+   }
+  ],
+  "n_differs": 19,
+  "n": 19,
+  "rule": "위조의 귀속 축 집합이 그 시각의 실제와 다르다 (Jaccard<1.0)",
+  "verdict": "성립"
+ }
+}
