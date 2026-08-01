@@ -317,12 +317,22 @@ def transforms(beat_s: float) -> dict:
 
 # ─────────────────────────────────────────────────────────── 반응 측정
 
-def response(F0, F1, names: list[str]) -> dict:
+def response(F0, F1, names: list[str],
+             segments: list[tuple[float, float]] | None = None) -> dict:
     """조작 전후의 특징 변화. **척도는 원본에서만 뽑아 둘에 같이 쓴다.**
 
     변환본에서 척도를 다시 뽑으면 조작이 분산을 바꾼 만큼이 지워진다.
     예측기와 같은 표준화(MAD + 상대 하한 + `±Z_CLIP` 절단)를 쓰므로 여기서 재는
     변화가 `sim_L`이 실제로 보는 변화와 같은 좌표계에 있다.
+
+    ## `segments` — §8-a가 요구하는 **반응의 시간 국소화**
+
+    **선택도는 트랙 수준으로 남는다.** 조작은 전곡에 걸리므로 *"그 구간에서 그
+    렌즈인가"*는 정의되지 않는다 — 정의되는 것은 반응이 **언제** 큰가다. 그래서
+    구간별로는 「활성도」만 내고 인증 판정을 붙이지 않는다.
+
+    프레임별 `d²`가 이미 여기서 만들어지므로 구간 마스크는 그 위의 집계일 뿐이다.
+    **새 계산도 새 파라미터도 없다.**
     """
     n = min(len(F0.X), len(F1.X))
     X0, X1 = F0.X[:n].astype(np.float64), F1.X[:n].astype(np.float64)
@@ -339,6 +349,21 @@ def response(F0, F1, names: list[str]) -> dict:
     for ln in pred.LENS_ORDER + [pred.REFERENCE_LENS]:
         idx = pred.lens_index(names, ln)
         out[ln] = float(np.median(d2[:, idx].mean(axis=1)))
+
+    if segments:
+        t = np.asarray(F0.times[:n], dtype=float)
+        segs = []
+        for i, (a, b) in enumerate(segments):
+            m = (t >= a) & (t < b)
+            rec: dict = {"seg": i, "n_frames": int(m.sum())}
+            if m.any():
+                for ln in pred.LENS_ORDER + [pred.REFERENCE_LENS]:
+                    idx = pred.lens_index(names, ln)
+                    rec[ln] = float(np.median(d2[m][:, idx].mean(axis=1)))
+                rec["per_feature"] = {nm: float(np.median(d2[m][:, i2]))
+                                      for i2, nm in enumerate(names)}
+            segs.append(rec)
+        out["segments"] = segs
     return out
 
 
